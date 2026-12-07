@@ -315,6 +315,36 @@ test.describe('Reservine SDK playground', () => {
     expect(await declarations()).toEqual(before);
   });
 
+  test('hands back a host overflow shorthand written with var() as the host wrote it', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
+
+    await page.evaluate(() => {
+      document.body.setAttribute('style', '--page-overflow: auto; overflow: var(--page-overflow) !important');
+    });
+    // A var() shorthand reads back whole while its longhands read as empty.
+    const declaration = () =>
+      page.evaluate(() => {
+        const style = document.body.style;
+        return {
+          overflow: `${style.getPropertyValue('overflow')} ${style.getPropertyPriority('overflow')}`.trim(),
+          longhands: [style.getPropertyValue('overflow-x'), style.getPropertyValue('overflow-y')],
+          computed: getComputedStyle(document.body).overflowY
+        };
+      });
+    const before = await declaration();
+    expect(before).toEqual({ overflow: 'var(--page-overflow) important', longhands: ['', ''], computed: 'auto' });
+
+    const trigger = page.getByTestId('wrapped-trigger');
+    await trigger.click();
+    const closeButton = page.getByRole('button', { name: 'Close and return to the page' });
+    await expect(closeButton).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflowY)).toBe('hidden');
+
+    await closeButton.click();
+    await expect(closeButton).toBeHidden();
+    expect(await declaration()).toEqual(before);
+  });
+
   test('keeps the page scroll and hands the host its <html> and <body> styles back', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
