@@ -14,6 +14,21 @@ describe('the page scroll lock', () => {
     document.body.removeAttribute('style');
   });
 
+  it('locks with !important, so a host stylesheet rule written with !important cannot keep the page scrolling', () => {
+    const release = lockPageScroll();
+    try {
+      for (const element of [html(), document.body]) {
+        for (const property of ['overflow', 'overflow-x', 'overflow-y']) {
+          expect(declaration(element.style, property)).toEqual(['hidden', 'important']);
+        }
+      }
+    } finally {
+      release();
+    }
+    expect(html().getAttribute('style')).toBeNull();
+    expect(document.body.getAttribute('style')).toBeNull();
+  });
+
   it('hands back a lone inline overflow-y: scroll !important with its priority', () => {
     html().style.setProperty('overflow-y', 'scroll', 'important');
 

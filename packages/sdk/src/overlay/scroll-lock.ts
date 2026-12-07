@@ -87,7 +87,9 @@ const release = (element: HTMLElement) => {
 const hideOverflow = (style: CSSStyleDeclaration) => {
   // Writing an inline declaration replaces the host's, its `!important` included; release puts it back.
   // The shorthand and then each longhand: a host's lone `overflow-y: scroll !important` is replaced too.
-  for (const property of [OVERFLOW, ...OVERFLOW_LONGHANDS]) style.setProperty(property, 'hidden');
+  // Written `!important`: an inline important declaration outranks a host stylesheet's
+  // `html { overflow-y: scroll !important }`, which would otherwise keep the page scrolling.
+  for (const property of [OVERFLOW, ...OVERFLOW_LONGHANDS]) style.setProperty(property, 'hidden', 'important');
 };
 
 /**
