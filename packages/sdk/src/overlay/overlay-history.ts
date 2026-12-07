@@ -1,15 +1,15 @@
 /**
- * One history entry per open overlay, so the browser's and the OS's back (Android back,
- * iOS swipe-back) closes the booking instead of leaving the host page.
+ * One history entry for the open booking, so the browser's and the OS's back (Android back,
+ * iOS swipe-back) closes it instead of leaving the host page. A page has at most one booking
+ * open (opening another hands this entry over), so there is never more than one such entry.
  *
- * The entry keeps the URL and copies the host's own `history.state` (a router's index or
- * tree stays readable) with one extra key. Back lands on the host's entry: `popstate`
- * fires and the overlay closes. Closing any other way leaves the entry the overlay pushed,
- * so the page's history is as it was. The booking app navigates inside its iframe with its
- * own entries; back steps through those first, then closes the overlay.
+ * The entry keeps the URL and the host's own `history.state` exactly as the host wrote it
+ * (an object, an array, a primitive, a Date: whatever its router stores), with no marker in
+ * it. Back lands on the host's entry: `popstate` fires on the page and the booking closes.
+ * Closing any other way takes the entry back off, so the page's history is as it was. The
+ * booking app navigates inside its iframe with its own entries; back steps through those
+ * first (they never fire `popstate` on the host page), then closes the booking.
  */
-
-export const OVERLAY_HISTORY_KEY = '__reservineOverlay';
 
 /** The Navigation API where the browser has it (Chromium, Safari 26.2+, Firefox 147+). */
 interface NavigationLike {
@@ -19,91 +19,64 @@ interface NavigationLike {
 }
 
 export interface OverlayHistoryEntry {
-  /** True while the top-level entry is the one this overlay pushed (its iframe's entries included). */
+  /**
+   * True while the page is still on this entry (its iframe's entries above it included).
+   * Without the Navigation API it is false once left: the page's `popstate` only fires when
+   * the host page itself moves off the entry, since the iframe's own steps never reach it.
+   */
   isCurrent(): boolean;
   /**
-   * Leaves the entry when the overlay closes by any route but back. `navigate: false` only
-   * strips the marker, never traverses: for a close that a navigation away follows, and for
-   * an element removed while open (the host's router may be mid-navigation).
+   * Leaves the entry when the booking closes by any route but back. `navigate: false` never
+   * traverses: for a close that a navigation away follows, and for an element removed while
+   * open (the host's router may be mid-navigation); the entry stays as a copy of the host's.
    */
   leave(options?: { navigate?: boolean }): void;
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const navigationApi = (): NavigationLike | undefined =>
   (window as Window & { navigation?: NavigationLike }).navigation;
 
-let sequence = 0;
-
-/** The overlay tokens an entry carries: every overlay open when it was pushed, the newest last. */
-const overlayTokens = (state: unknown): string[] => {
-  const tokens = isPlainObject(state) ? state[OVERLAY_HISTORY_KEY] : undefined;
-  return Array.isArray(tokens) ? tokens.filter((token): token is string => typeof token === 'string') : [];
-};
-
-/** Pushes the overlay's entry; null when the page's history refuses it (a sandboxed or opaque document). */
+/** Pushes the booking's entry; null when the page's history refuses it (a sandboxed or opaque document). */
 export function pushOverlayEntry(): OverlayHistoryEntry | null {
   if (typeof window === 'undefined') return null;
 
-  sequence += 1;
-  const token = `${Date.now().toString(36)}-${sequence}`;
-  const hostEntryKey = navigationApi()?.currentEntry?.key ?? null;
-  const hostState: unknown = window.history.state;
+  const navigation = navigationApi();
+  const hostEntryKey = navigation?.currentEntry?.key ?? null;
 
   try {
-    // A second overlay opened over a first keeps the first's token: back from the second's
-    // entry lands on the first's, which closes only the second.
-    const tokens = [...overlayTokens(hostState), token];
-    const state = isPlainObject(hostState)
-      ? { ...hostState, [OVERLAY_HISTORY_KEY]: tokens }
-      : { [OVERLAY_HISTORY_KEY]: tokens };
-    window.history.pushState(state, '');
+    // The host's own state, verbatim: history stores a structured clone of it, as for the host's own push.
+    window.history.pushState(window.history.state, '');
   } catch {
     return null;
   }
 
+  const ownKey = navigation?.currentEntry?.key ?? null;
+  const onOwnEntry = (): boolean => ownKey !== null && navigationApi()?.currentEntry?.key === ownKey;
   let left = false;
-  /** On its own entry or one above it (the iframe's, a later overlay's). */
-  const isCurrent = (): boolean => !left && overlayTokens(window.history.state).includes(token);
 
   return {
-    isCurrent,
+    isCurrent: () => !left && onOwnEntry(),
     leave({ navigate = true } = {}) {
-      const tokens = overlayTokens(window.history.state);
-      const onTop = !left && tokens[tokens.length - 1] === token;
+      if (left) return;
       left = true;
-      // Under a later overlay that is still open, the entry stays: closing that one comes back
-      // here, where nothing is open any more, and one more back reaches the host.
-      if (!onTop) return;
+      if (!navigate) return;
 
-      if (!navigate) {
-        try {
-          const state = { ...(window.history.state as Record<string, unknown>) };
-          const rest = tokens.slice(0, -1);
-          if (rest.length > 0) state[OVERLAY_HISTORY_KEY] = rest;
-          else delete state[OVERLAY_HISTORY_KEY];
-          window.history.replaceState(rest.length === 0 && !isPlainObject(hostState) ? hostState : state, '');
-        } catch {
-          // History refused the write; the entry stays a harmless duplicate of the host's.
-        }
-        return;
-      }
-
-      // The iframe's own entries sit above ours: the Navigation API reaches the host's entry
-      // in one step. Without it, one step back is always safe (it never leaves the page).
-      const navigation = navigationApi();
-      if (hostEntryKey && navigation?.traverseTo && navigation.entries?.().some((entry) => entry.key === hostEntryKey)) {
-        try {
-          const result = navigation.traverseTo(hostEntryKey);
-          result.committed.catch(() => {});
-          result.finished.catch(() => {});
-          return;
-        } catch {
-          // fall through to history.back()
+      if (ownKey !== null && hostEntryKey !== null && navigation?.traverseTo) {
+        // The host navigated on top of the booking (its router pushed): leave the host's entry alone.
+        if (!onOwnEntry()) return;
+        // The iframe's own entries sit above ours: the Navigation API reaches the host's entry in one step.
+        if (navigation.entries?.().some((entry) => entry.key === hostEntryKey)) {
+          try {
+            const result = navigation.traverseTo(hostEntryKey);
+            result.committed.catch(() => {});
+            result.finished.catch(() => {});
+            return;
+          } catch {
+            // fall through to history.back()
+          }
         }
       }
+      // One step back is always safe: it never leaves the page.
       window.history.back();
     }
   };

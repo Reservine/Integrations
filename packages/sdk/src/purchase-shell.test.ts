@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ReservineButtonElement } from './contract';
-import { OVERLAY_HISTORY_KEY } from './overlay/overlay-history';
 import { SCROLL_LOCK_ATTRIBUTE } from './overlay/scroll-lock';
 
 const flush = async () => {
@@ -25,7 +24,6 @@ const overlays = () => document.querySelectorAll<HTMLElement>('[data-reservine-o
 const closeControl = () => document.querySelector<HTMLButtonElement>('[data-reservine-overlay-close]');
 const html = () => document.documentElement;
 const isLocked = () => html().hasAttribute(SCROLL_LOCK_ATTRIBUTE);
-const overlayEntry = () => (window.history.state as Record<string, unknown> | null)?.[OVERLAY_HISTORY_KEY];
 
 const bookingFrame = () => document.querySelector<HTMLIFrameElement>('iframe[title="Reservine"]');
 
@@ -48,11 +46,20 @@ const openChanges = (element: HTMLElement) => {
   return changes;
 };
 
-/** The page's device: a viewport width and whether its primary pointer is coarse (touch). */
-const setDevice = ({ width, coarse }: { width: number; coarse: boolean }) => {
+/**
+ * The page's device: a viewport width, whether its primary pointer is coarse (touch), and
+ * whether any of its pointers is (a touch laptop whose trackpad is primary).
+ */
+const setDevice = ({ width, coarse, anyCoarse = coarse }: { width: number; coarse: boolean; anyCoarse?: boolean }) => {
   window.matchMedia = vi.fn().mockImplementation((query: string) => {
     const minWidth = /min-width:\s*(\d+)px/.exec(query);
-    const matches = minWidth ? width >= Number(minWidth[1]) : query.includes('pointer: coarse') ? coarse : false;
+    const matches = minWidth
+      ? width >= Number(minWidth[1])
+      : query.includes('any-pointer: coarse')
+        ? anyCoarse
+        : query.includes('pointer: coarse')
+          ? coarse
+          : false;
     return {
       matches,
       media: query,
@@ -126,7 +133,6 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect(html().style.overflow).toBe('hidden');
     expect(document.body.style.overflow).toBe('hidden');
     expect(window.history.length).toBe(lengthBefore + 1);
-    expect(overlayEntry()).toBeTruthy();
 
     const popped = nextPopState();
     closeControl()?.click();
@@ -144,7 +150,6 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
 
     await popped;
     await flush();
-    expect(overlayEntry()).toBeUndefined();
     // Back from its own entry fires popstate on a closed overlay: nothing else happens.
     expect(changes).toEqual([true, false]);
   });
@@ -168,17 +173,23 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect(back).not.toHaveBeenCalled();
   });
 
-  it('keeps the host router state on its entry and gives it back unchanged', async () => {
-    window.history.replaceState({ idx: 3, key: 'host' }, '');
+  it.each([
+    ['a router object', { idx: 3, key: 'host' }],
+    ['an array', ['host', 3]],
+    ['a string', 'host'],
+    ['a Date', new Date(0)],
+    ['null', null]
+  ])('pushes its entry with the host state as the host wrote it (%s), and gives it back unchanged', async (_, hostState) => {
+    window.history.replaceState(hostState, '');
     const element = await mountButton();
     trigger(element)?.click();
     await flush();
-    expect(window.history.state).toMatchObject({ idx: 3, key: 'host' });
+    expect(window.history.state).toEqual(hostState);
 
     const popped = nextPopState();
     element.close();
     await popped;
-    expect(window.history.state).toEqual({ idx: 3, key: 'host' });
+    expect(window.history.state).toEqual(hostState);
   });
 
   it('closes on Escape (a hardware keyboard on a tablet)', async () => {
@@ -195,9 +206,10 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
   it.each([
     { name: 'an iPad in landscape', width: 1180, coarse: true },
     { name: 'a touch laptop', width: 1440, coarse: true },
+    { name: 'a touch laptop whose trackpad is the primary pointer', width: 1440, coarse: false, anyCoarse: true },
     { name: 'a narrow mouse window', width: 800, coarse: false }
-  ])('opens the full-screen overlay, never the modal, on $name', async ({ width, coarse }) => {
-    setDevice({ width, coarse });
+  ])('opens the full-screen overlay, never the modal, on $name', async ({ width, coarse, anyCoarse }) => {
+    setDevice({ width, coarse, anyCoarse });
     const element = await mountButton();
 
     trigger(element)?.click();
@@ -257,32 +269,31 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     }
   });
 
-  it('keeps the page locked until the last of several open overlays closes, in any order', async () => {
+  it('keeps one booking open per page: opening another closes the open one and takes over its history entry', async () => {
     const [first, second, third] = [await mountButton(), await mountButton(), await mountButton()];
+    const push = vi.spyOn(window.history, 'pushState');
+    const back = vi.spyOn(window.history, 'back');
     first.open();
+    await flush();
     second.open();
-    third.open();
     await flush();
-    expect(overlays()).toHaveLength(3);
-    // Only the topmost traps focus and answers Escape.
-    const closes = document.querySelectorAll<HTMLButtonElement>('[data-reservine-overlay-close]');
-    expect(document.activeElement).toBe(closes[2]);
-    closes[0].focus();
-    expect(document.activeElement).toBe(closes[2]);
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    await flush();
-    expect([first.opened, second.opened, third.opened]).toEqual([true, true, false]);
     third.open();
     await flush();
 
-    second.close();
-    first.close();
-    await flush();
+    expect([first.opened, second.opened, third.opened]).toEqual([false, false, true]);
     expect(overlays()).toHaveLength(1);
     expect(isLocked()).toBe(true);
+    // One entry for the one open booking: back from it lands on the host's page.
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(back).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(closeControl());
 
-    third.close();
+    const popped = nextPopState();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await popped;
     await flush();
+    expect(third.opened).toBe(false);
+    expect(back).toHaveBeenCalledTimes(1);
     expect(overlays()).toHaveLength(0);
     expect(isLocked()).toBe(false);
     expect(html().getAttribute('style')).toBeNull();
@@ -300,7 +311,6 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect(overlays()).toHaveLength(0);
     expect(isLocked()).toBe(false);
     expect(back).not.toHaveBeenCalled();
-    expect(overlayEntry()).toBeUndefined();
   });
 
   it('starts the booking fresh on every reopen, wherever the app last was and however it closed', async () => {
@@ -365,6 +375,40 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
       finishExit();
       await flush();
       expect(overlays()).toHaveLength(1);
+    } finally {
+      delete (Element.prototype as Partial<Element>).getAnimations;
+    }
+  });
+
+  it('lets each exit unmount only itself: an earlier exit settling late never cuts a later one short', async () => {
+    const exits: (() => void)[] = [];
+    // jsdom has no WAAPI: every exit gets its own animation that ends when the test says so.
+    Object.defineProperty(Element.prototype, 'getAnimations', {
+      configurable: true,
+      value: () => [{ finished: new Promise<void>((resolve) => exits.push(resolve)) }]
+    });
+    try {
+      const element = await mountButton();
+      trigger(element)?.click();
+      await flush();
+      closeControl()?.click();
+      await flush();
+      trigger(element)?.click();
+      await flush();
+      closeControl()?.click();
+      await flush();
+      expect(exits).toHaveLength(2);
+      expect(overlays()[0].dataset.state).toBe('closing');
+
+      // The first exit settles while the second still plays: the second keeps playing.
+      exits[0]();
+      await flush();
+      expect(overlays()).toHaveLength(1);
+      expect(overlays()[0].dataset.state).toBe('closing');
+
+      exits[1]();
+      await flush();
+      expect(overlays()).toHaveLength(0);
     } finally {
       delete (Element.prototype as Partial<Element>).getAnimations;
     }
@@ -454,7 +498,6 @@ describe('the classic modal (a desktop with a mouse)', () => {
     // The modal's own body lock, as before: no <html> lock, no gutter.
     expect(document.body.style.overflow).toBe('hidden');
     expect(isLocked()).toBe(false);
-    expect(overlayEntry()).toBeTruthy();
     expect(element.opened).toBe(true);
     expect(changes).toEqual([true]);
   });
@@ -483,7 +526,6 @@ describe('the classic modal (a desktop with a mouse)', () => {
     expect(back).toHaveBeenCalledTimes(1);
     await popped;
     await flush();
-    expect(overlayEntry()).toBeUndefined();
     expect(changes).toEqual([true, false]);
   });
 
@@ -556,71 +598,53 @@ describe('the classic modal (a desktop with a mouse)', () => {
     expect(withoutCacheBuster(bookingFrame()?.getAttribute('src'))).toBe(withoutCacheBuster(fresh));
   });
 
-  it.each([
-    ['the modal first, closed first', 'modal', 'modal'],
-    ['the modal first, closed last', 'modal', 'overlay'],
-    ['the overlay first, closed first', 'overlay', 'overlay'],
-    ['the overlay first, closed last', 'overlay', 'modal']
-  ] as const)(
-    'shares one scroll lock with a full-screen overlay on the same page (%s) and hands the host body back once',
-    async (_, openedFirst, closedFirst) => {
-      document.body.style.setProperty('overflow', 'auto');
-      const [modalButton, overlayButton] = [await mountButton(), await mountButton()];
-      const openAs = async (element: ReservineButtonElement, surface: 'modal' | 'overlay') => {
-        // The surface is chosen when the booking opens: the window narrows between the two.
-        setDevice(surface === 'modal' ? { width: 1280, coarse: false } : { width: 800, coarse: false });
-        element.open();
-        await flush();
-      };
-      const buttonFor = { modal: modalButton, overlay: overlayButton };
-      const order = openedFirst === 'modal' ? (['modal', 'overlay'] as const) : (['overlay', 'modal'] as const);
-      for (const surface of order) await openAs(buttonFor[surface], surface);
-      expect(modals()).toHaveLength(1);
-      expect(overlays()).toHaveLength(1);
+  it('keeps one booking open per page: an overlay opened over the modal closes it, and the host body comes back once', async () => {
+    document.body.style.setProperty('overflow', 'auto');
+    const [modalButton, overlayButton] = [await mountButton(), await mountButton()];
+    const push = vi.spyOn(window.history, 'pushState');
+    modalButton.open();
+    await flush();
+    expect(modals()).toHaveLength(1);
 
-      buttonFor[closedFirst].close();
-      await flush();
-      // The other one is still open: the page stays locked.
-      expect(document.body.style.getPropertyValue('overflow')).toBe('hidden');
+    // The surface is chosen when the booking opens: the window narrows between the two.
+    setDevice({ width: 800, coarse: false });
+    overlayButton.open();
+    await flush();
+    expect(modalButton.opened).toBe(false);
+    expect(modals()).toHaveLength(0);
+    expect(overlays()).toHaveLength(1);
+    expect(document.body.style.getPropertyValue('overflow')).toBe('hidden');
+    expect(push).toHaveBeenCalledTimes(1);
 
-      buttonFor[closedFirst === 'modal' ? 'overlay' : 'modal'].close();
-      await flush();
-      expect(modals()).toHaveLength(0);
-      expect(overlays()).toHaveLength(0);
-      expect(document.body.style.getPropertyValue('overflow')).toBe('auto');
-      expect(isLocked()).toBe(false);
-      expect(html().getAttribute('style')).toBeNull();
-    }
-  );
+    const popped = nextPopState();
+    overlayButton.close();
+    await popped;
+    await flush();
+    expect(overlays()).toHaveLength(0);
+    expect(document.body.style.getPropertyValue('overflow')).toBe('auto');
+    expect(isLocked()).toBe(false);
+    expect(html().getAttribute('style')).toBeNull();
+  });
 
-  it('lets several open modals answer Escape and hold focus only on the topmost, and keeps the body locked until the last closes', async () => {
+  it('keeps one modal open per page: opening another closes the open one, and the new one holds Escape and focus', async () => {
     const outside = document.createElement('button');
     document.body.appendChild(outside);
-    const [first, second, third] = [await mountButton(), await mountButton(), await mountButton()];
+    const [first, second] = [await mountButton(), await mountButton()];
     first.open();
     await flush();
     second.open();
     await flush();
-    third.open();
-    await flush();
-    expect(modals()).toHaveLength(3);
+    expect([first.opened, second.opened]).toEqual([false, true]);
+    expect(modals()).toHaveLength(1);
 
-    const closes = modalCloses();
-    expect(document.activeElement).toBe(closes[2]);
+    const close = modalCloses()[0];
+    expect(document.activeElement).toBe(close);
     outside.focus();
-    expect(document.activeElement).toBe(closes[2]);
-    closes[0].focus();
-    expect(document.activeElement).toBe(closes[2]);
+    expect(document.activeElement).toBe(close);
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await flush();
-    expect([first.opened, second.opened, third.opened]).toEqual([true, true, false]);
-
-    first.close();
-    await flush();
-    expect(document.body.style.overflow).toBe('hidden');
-    second.close();
-    await flush();
+    expect(second.opened).toBe(false);
     expect(modals()).toHaveLength(0);
     expect(document.body.style.overflow).toBe('');
   });
@@ -656,6 +680,5 @@ describe('the classic modal (a desktop with a mouse)', () => {
     expect(document.querySelector('[data-reservine-modal-portal]')).toBeNull();
     expect(document.body.style.overflow).toBe('');
     expect(back).not.toHaveBeenCalled();
-    expect(overlayEntry()).toBeUndefined();
   });
 });

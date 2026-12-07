@@ -7,11 +7,6 @@
   const { open, close } = getContext<{ open: Writable<boolean>; close: () => void }>('modal');
 
   export let onContentReady: ((element: Element) => void) | undefined = undefined;
-  /**
-   * False while a booking window opened later is still open on the page: only the topmost
-   * answers Escape and holds focus (two focus traps would hand focus back and forth forever).
-   */
-  export let isTopmost: () => boolean = () => true;
 
   let portalTarget: HTMLElement;
   let overlayElement: HTMLDivElement;
@@ -28,13 +23,13 @@
     document.body.appendChild(portalTarget);
 
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && $open && isTopmost()) {
+      if (e.key === 'Escape' && $open) {
         close();
       }
     };
 
     const handleFocusIn = (event: FocusEvent) => {
-      if ($open && isTopmost() && contentElement?.isConnected && !contentElement.contains(event.target as Node)) {
+      if ($open && contentElement?.isConnected && !contentElement.contains(event.target as Node)) {
         closeButtonElement.focus();
       }
     };

@@ -1,9 +1,12 @@
 <script context="module" lang="ts">
+  import type { OverlayHistoryEntry as HistoryEntry } from './overlay/overlay-history';
+
   /**
-   * The overlays open on this page, last opened last. Only the topmost one traps focus and
-   * answers Escape: two traps would hand focus back and forth forever.
+   * The ONE booking open on this page. A page has one booking at a time: opening another
+   * closes this one and takes over its history entry, so back still reaches the host's page in
+   * one step, and only one window ever answers Escape and holds focus.
    */
-  const openStack: symbol[] = [];
+  let activeBooking: { id: symbol; handOver: () => HistoryEntry | null } | null = null;
 </script>
 
 <script lang="ts">
@@ -11,15 +14,15 @@
    * The ONE booking surface shared by `<reservine-button>` and `<reservine-memberships>`,
    * around the `allow="payment"` iframe. Two forms, chosen when it opens:
    *
-   * - a desktop with a mouse (at least 1024px wide, no coarse pointer) gets the classic
+   * - a desktop with a mouse (at least 1024px wide, no touch screen) gets the classic
    *   centred modal (`components/modal`), unchanged since SDK 1.5: its own look, close
    *   control, Escape, backdrop, focus and body scroll lock;
    * - everything else (phones, tablets, touch laptops, narrow windows) gets a full-screen
    *   overlay with one header (close control + title). No drawer, no drag: the iframe
    *   swallows every touch, so nothing but the header could ever move a sheet.
    *
-   * Both share the open/close lifecycle here: the history entry that lets back close it, the
-   * topmost-only Escape and focus trap when several are open, and the embedded app's Close.
+   * Both share the open/close lifecycle here: the history entry that lets back close it, one
+   * booking per page (opening another closes this one), and the embedded app's Close.
    * The overlay also owns its enter and exit motion (the exit plays before it unmounts), focus
    * in and back, and the counted page scroll lock. The typed iframe-message gate, the
    * zoom-adjusted font size and the document-level styles live here too. Elements decide WHAT
@@ -69,16 +72,23 @@
   let releaseScroll: (() => void) | null = null;
   let historyEntry: OverlayHistoryEntry | null = null;
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Counts exits and opens: an exit's late animation end unmounts only if nothing came after it. */
+  let exitRun = 0;
   let destroyed = false;
   /** The classic modal (a desktop with a mouse) instead of the full-screen overlay; set while closed. */
   let useModal = false;
   /** The modal's iframe: mounted into the modal's portal outside every shadow root, gone on close. */
   let modalIframe: HTMLIFrameElement | undefined;
-  const stackId = Symbol('reservine-overlay');
-  const isTopmost = (): boolean => openStack[openStack.length - 1] === stackId;
-  const leaveStack = (): void => {
-    const index = openStack.indexOf(stackId);
-    if (index !== -1) openStack.splice(index, 1);
+  const bookingId = Symbol('reservine-booking');
+  const leaveActive = (): void => {
+    if (activeBooking?.id === bookingId) activeBooking = null;
+  };
+  /** Another booking opens: close this one and give it the history entry, which it keeps using. */
+  const handOver = (): OverlayHistoryEntry | null => {
+    const entry = historyEntry;
+    historyEntry = null;
+    hide({ leaveHistory: false });
+    return entry;
   };
 
   const titleId = `reservine-overlay-title-${Math.random().toString(36).slice(2, 10)}`;
@@ -121,20 +131,28 @@
     else if (!next && phase === 'open') hide();
   }
 
-  /** A desktop with a mouse gets the classic modal; touch and narrow screens get the overlay. */
+  /**
+   * A desktop with a mouse gets the classic modal; touch and narrow screens get the overlay.
+   * Any coarse pointer counts, not only the primary one: a touch laptop whose trackpad is its
+   * primary pointer is a touch device too. A desktop with only a mouse has none.
+   */
   function detectDevice(): void {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       useModal = false;
       return;
     }
     const isDesktopSize = window.matchMedia('(min-width: 1024px)').matches;
-    const isTouchDevice = window.matchMedia('(pointer: coarse)').matches;
+    const isTouchDevice = window.matchMedia('(any-pointer: coarse)').matches;
     useModal = isDesktopSize && !isTouchDevice;
   }
 
   function show(): void {
     if (phase === 'open' || destroyed || typeof document === 'undefined') return;
     clearTimeout(exitTimer);
+    exitRun += 1;
+    // One booking per page: the one open now closes and hands over its history entry. First,
+    // so its focus is back on the page before this one notes where focus goes on close.
+    const inheritedEntry = activeBooking && activeBooking.id !== bookingId ? activeBooking.handOver() : null;
     // An overlay still playing its exit reopens as itself.
     if (phase === 'closed') detectDevice();
 
@@ -147,9 +165,8 @@
       opener = focusedElement() ?? triggerButton ?? null;
       releaseScroll ??= lockPageScroll();
     }
-    historyEntry = pushOverlayEntry();
-    leaveStack();
-    openStack.push(stackId);
+    historyEntry = inheritedEntry ?? pushOverlayEntry();
+    activeBooking = { id: bookingId, handOver };
     phase = 'open';
 
     if (!opened) opened = true;
@@ -166,12 +183,13 @@
    * `reservine-close`, the element's `close()` and `opened = false`. The page is handed back
    * at once (scroll, focus, taps); the overlay goes inert and only its exit motion outlives this call.
    */
-  function hide({ navigate = true, fromHistory = false }: { navigate?: boolean; fromHistory?: boolean } = {}): void {
+  function hide({ navigate = true, leaveHistory = true }: { navigate?: boolean; leaveHistory?: boolean } = {}): void {
     if (phase !== 'open') return;
-    leaveStack();
+    leaveActive();
     const entry = historyEntry;
     historyEntry = null;
-    if (!fromHistory) entry?.leave({ navigate });
+    // Back already left the entry, or the next booking keeps it.
+    if (leaveHistory) entry?.leave({ navigate });
 
     if (useModal) {
       // The modal closes at once (no exit motion); its content hands back focus and the scroll.
@@ -193,24 +211,26 @@
     opener = null;
     if (target?.isConnected) target.focus({ preventScroll: true });
 
-    void tick().then(awaitExit);
+    const run = (exitRun += 1);
+    void tick().then(() => awaitExit(run));
   }
 
   /** Unmounts once every exit animation has finished; at once where nothing animates (or no WAAPI). */
-  function awaitExit(): void {
-    if (phase !== 'closing') return;
+  function awaitExit(run: number): void {
+    if (run !== exitRun || phase !== 'closing') return;
     const animations = root?.getAnimations?.({ subtree: true }) ?? [];
     if (animations.length === 0) {
-      finishClose();
+      finishClose(run);
       return;
     }
-    exitTimer = setTimeout(finishClose, EXIT_FALLBACK_MS);
-    void Promise.allSettled(animations.map((animation) => animation.finished)).then(finishClose);
+    exitTimer = setTimeout(() => finishClose(run), EXIT_FALLBACK_MS);
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => finishClose(run));
   }
 
-  function finishClose(): void {
+  /** Ends exit `run`; a later open or exit owns the overlay (and its timer) by then, so a stale run does nothing. */
+  function finishClose(run: number): void {
+    if (run !== exitRun || phase !== 'closing') return;
     clearTimeout(exitTimer);
-    if (phase !== 'closing') return;
     phase = 'closed';
   }
 
@@ -289,9 +309,12 @@
   /**
    * Every message must come from this shell's own frame, not only its origin: another
    * same-origin Reservine frame on the page (a second widget, the booking button) must not
-   * close a window it does not sit in or set off its purchase redirect.
+   * close a window it does not sit in or set off its purchase redirect. And only while the
+   * booking is open: the overlay's frame outlives the close by its exit, and a purchase it
+   * posts then must not redirect a page the visitor has already returned to.
    */
   const handleMessage = (event: MessageEvent<unknown>) => {
+    if (phase !== 'open') return;
     const origin = currentOrigin();
     if (!origin || event.origin !== origin) return;
     const ownFrame = useModal ? modalIframe : frame;
@@ -354,12 +377,12 @@
   const handlePopState = () => {
     if (phase !== 'open' || !historyEntry || historyEntry.isCurrent()) return;
     historyEntry = null;
-    hide({ fromHistory: true });
+    hide({ leaveHistory: false });
   };
 
   // The modal answers Escape and traps focus itself; these two are the overlay's.
   const handleKeydown = (event: KeyboardEvent) => {
-    if (phase === 'open' && !useModal && isTopmost() && event.key === 'Escape') {
+    if (phase === 'open' && !useModal && event.key === 'Escape') {
       event.preventDefault();
       hide();
     }
@@ -367,7 +390,7 @@
 
   /** The focus trap: focus that leaves the overlay (Tab past the iframe, Shift+Tab) comes back to close. */
   const handleFocusIn = (event: FocusEvent) => {
-    if (phase !== 'open' || useModal || !isTopmost() || !root?.isConnected) return;
+    if (phase !== 'open' || useModal || !root?.isConnected) return;
     const target = event.target;
     if (target instanceof Node && root.contains(target)) return;
     closeButton?.focus({ preventScroll: true });
@@ -410,7 +433,7 @@
   // never traverse history, which the host's router may be moving right now.
   onDestroy(() => {
     destroyed = true;
-    leaveStack();
+    leaveActive();
     clearTimeout(exitTimer);
     releaseScroll?.();
     releaseScroll = null;
@@ -468,7 +491,7 @@
 
 {#if useModal}
   <Modal.Root open={phase === 'open'} onOpenChange={handleModalOpenChange}>
-    <Modal.Content onContentReady={mountModalIframe} {isTopmost} />
+    <Modal.Content onContentReady={mountModalIframe} />
   </Modal.Root>
 {:else if phase !== 'closed'}
   <div

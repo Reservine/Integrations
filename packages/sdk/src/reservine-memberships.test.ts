@@ -295,6 +295,46 @@ describe('<reservine-memberships>', () => {
     expect(navigateTopWindow).toHaveBeenCalledWith('https://tenant.cz/thanks');
   });
 
+  it('ignores a purchase its own checkout posts once the close has started, while the overlay plays its exit', async () => {
+    const desktop = window.matchMedia;
+    // A phone: the full-screen overlay, which keeps its iframe mounted while its exit plays.
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      onchange: null,
+      dispatchEvent: vi.fn()
+    })) as unknown as typeof window.matchMedia;
+    let finishExit: () => void = () => {};
+    const finished = new Promise<void>((resolve) => (finishExit = resolve));
+    Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [{ finished }] });
+    try {
+      const element = await mountElement({ partner: 'fitflow', 'success-url': 'https://tenant.cz/thanks' });
+      const detailSpy = vi.fn();
+      element.addEventListener(RESERVINE_MEMBERSHIP_PURCHASED_EVENT, (event) => detailSpy((event as CustomEvent).detail));
+      element.open(12);
+      await flush();
+      expect(document.querySelector('[data-reservine-overlay]')).not.toBeNull();
+
+      element.close();
+      await flush();
+      expect(document.querySelector<HTMLElement>('[data-reservine-overlay]')?.dataset.state).toBe('closing');
+      purchasedMessage(element, 778, 12);
+      await flush();
+
+      expect(detailSpy).not.toHaveBeenCalled();
+      expect(navigateTopWindow).not.toHaveBeenCalled();
+      finishExit();
+      await flush();
+    } finally {
+      delete (Element.prototype as Partial<Element>).getAnimations;
+      window.matchMedia = desktop;
+    }
+  });
+
   it('loads the checkout from tenant.url when the DTO carries it and accepts purchases from that origin', async () => {
     fetchMock.mockImplementation(() =>
       Promise.resolve(
