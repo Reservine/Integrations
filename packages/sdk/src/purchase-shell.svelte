@@ -60,7 +60,10 @@
 
   let phase: Phase = 'closed';
   let iframeSrc = '';
+  /** Where the visitor last was inside the booking (`reservine-navigation`); the next open resumes there. */
   let pendingIframeSrc = '';
+  /** The url the booking last opened with: a saved route resumes only an open that would load the same one. */
+  let openedWith = '';
   let root: HTMLDivElement | undefined;
   let frame: HTMLIFrameElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
@@ -91,6 +94,11 @@
   // It changes `phase` from inside a reactive statement, so the template reads `phase` itself:
   // a `$:` value derived from it would already have run this flush and stay stale.
   $: syncOpened(opened);
+
+  // Closing, the overlay is out of the way at once for keyboards and assistive tech while its
+  // exit plays; a reopen during the exit takes it back. (Set as an attribute: engines without
+  // the `inert` property, and jsdom, still see it.)
+  $: root?.toggleAttribute('inert', phase === 'closing');
 
   export function open(): void {
     show();
@@ -135,7 +143,13 @@
     if (phase === 'closed') detectDevice();
 
     injectMainStyles();
-    iframeSrc = nextIframeSrc();
+    const fresh = nextIframeSrc();
+    // Another plan, service or font size is another booking: it starts at its own url.
+    const booking = bookingKey(fresh);
+    if (booking !== openedWith) pendingIframeSrc = '';
+    openedWith = booking;
+    // An overlay still playing its exit keeps its iframe where it is; anything else resumes or starts.
+    if (phase === 'closed') iframeSrc = pendingIframeSrc || fresh;
     if (!useModal) {
       // The modal restores focus and locks the body scroll itself, as it always has.
       opener = focusedElement() ?? triggerButton ?? null;
@@ -155,9 +169,10 @@
   }
 
   /**
-   * Every close goes through here: the control, Escape, the backdrop, back, the embedded
-   * app's `reservine-close`, the element's `close()` and `opened = false`. The page is
-   * handed back at once (scroll, focus, taps); only the overlay's exit motion outlives this call.
+   * Every close goes through here: the control, Escape, the modal's dimmed page (the
+   * full-screen overlay has no backdrop: it covers the whole page), back, the embedded app's
+   * `reservine-close`, the element's `close()` and `opened = false`. The page is handed back
+   * at once (scroll, focus, taps); the overlay goes inert and only its exit motion outlives this call.
    */
   function hide({ navigate = true, fromHistory = false }: { navigate?: boolean; fromHistory?: boolean } = {}): void {
     if (phase !== 'open') return;
@@ -170,7 +185,6 @@
       // The modal closes at once (no exit motion); its content hands back focus and the scroll.
       phase = 'closed';
       removeModalIframe();
-      applyPendingIframeSrc();
       if (opened) opened = false;
       onOpenChange(false);
       return;
@@ -206,13 +220,17 @@
     clearTimeout(exitTimer);
     if (phase !== 'closing') return;
     phase = 'closed';
-    applyPendingIframeSrc();
   }
 
-  function applyPendingIframeSrc(): void {
-    if (!pendingIframeSrc) return;
-    iframeSrc = pendingIframeSrc;
-    pendingIframeSrc = '';
+  /** A booking's identity: its url without the cache-buster (`_cb`) every open adds. */
+  function bookingKey(url: string): string {
+    try {
+      const parsed = new URL(url);
+      parsed.searchParams.delete('_cb');
+      return parsed.toString();
+    } catch {
+      return url;
+    }
   }
 
   /** The modal's slot lives in its portal outside the shadow DOM, so the iframe is built by hand. */
@@ -287,9 +305,16 @@
 
   // --- the iframe's messages ------------------------------------------------------
 
+  /**
+   * Every message must come from this shell's own frame, not only its origin: another
+   * same-origin Reservine frame on the page (a second widget, the booking button) must not
+   * close a window it does not sit in, move its resume point or set off its purchase redirect.
+   */
   const handleMessage = (event: MessageEvent<unknown>) => {
     const origin = currentOrigin();
     if (!origin || event.origin !== origin) return;
+    const ownFrame = useModal ? modalIframe : frame;
+    if (!ownFrame?.contentWindow || event.source !== ownFrame.contentWindow) return;
 
     const message = parseReservineMessage(event.data);
     if (!message) return;
@@ -301,15 +326,16 @@
     }
 
     // The embedded app has its own "Close" action (after a purchase): it cannot reach the
-    // host's overlay, so it asks and the shell closes exactly as its own control does.
-    // Only this shell's own frame may ask: another same-origin Reservine frame on the page (a
-    // second widget, the booking button) must not close a window it does not sit in.
+    // host's overlay, so it asks and the shell closes exactly as its own control does. The
+    // booking is over: the next open starts a new one.
     if (message.type === IntegrationConstants.reservineClose) {
-      const ownFrame = useModal ? modalIframe : frame;
-      if (ownFrame?.contentWindow && event.source === ownFrame.contentWindow) hide();
+      pendingIframeSrc = '';
+      hide();
       return;
     }
 
+    // A finished purchase is not a place to come back to.
+    if (message.type === IntegrationConstants.reservineMembershipPurchased) pendingIframeSrc = '';
     onMessage?.(message);
   };
 
@@ -491,7 +517,12 @@
     data-reservine-overlay=""
     data-state={phase}
   >
-    <div class="r-ov-panel" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div
+      class="r-ov-panel"
+      role="dialog"
+      aria-modal={phase === 'open' ? 'true' : undefined}
+      aria-labelledby={titleId}
+    >
       <div class="r-ov-header">
         <button
           bind:this={closeButton}

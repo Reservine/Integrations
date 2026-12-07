@@ -51,8 +51,12 @@ entry: `/` with mobile viewport and coarse pointer
 2. inspect it → close control and expected booking iframe are present
 3. activate close → it disappears and output reads `closed`
 4. reopen and go back → it closes and the URL is unchanged; after the close control the overlay's history entry is gone
-5. scroll the page, open, close → the scroll position and the host's `<html>`/`<body>` styles are as before
-6. three buttons on the page → each opens and closes in turn, and a host control is tappable after
+5. open, then the browser's own Back (not a page script) → it closes on the page; the same when the host opened it as the page loaded, before any gesture
+6. the host's inline `overflow-y: scroll !important` and gutter → handed back with their priority after the close
+7. scroll the page, open, close → the scroll position and the host's `<html>`/`<body>` styles are as before
+8. three buttons on the page → each opens and closes in turn, and a host control is tappable after
+
+not automated: Android's hardware back, iOS Safari's edge-swipe, and Chrome's Back-button rule that skips history entries pushed without a user gesture (Playwright's Back steps to the previous entry directly)
 
 testid-gaps: none
 backend-silent: cross-origin booking application has no host-side verification hook

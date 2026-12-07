@@ -90,11 +90,20 @@ const mountElement = async (attributes: Record<string, string>) => {
 
 const iframeSrc = () => new URL(document.querySelector<HTMLIFrameElement>('iframe[title="Reservine"]')?.src ?? 'about:blank');
 
-const purchasedMessage = (element: HTMLElement, orderId = 501, planId = 12) => {
+const checkoutWindow = () => document.querySelector<HTMLIFrameElement>('iframe[title="Reservine"]')?.contentWindow ?? null;
+
+/** The checkout's purchase message: from its own frame and origin unless another source is given. */
+const purchasedMessage = (
+  element: HTMLElement,
+  orderId = 501,
+  planId = 12,
+  source: Window | null = checkoutWindow()
+) => {
   const origin = iframeSrc().origin;
   window.dispatchEvent(
     new MessageEvent('message', {
       origin,
+      source,
       data: { type: 'reservine-membership-purchased', orderId, planId }
     })
   );
@@ -341,7 +350,7 @@ describe('<reservine-memberships>', () => {
       null
     ];
     for (const data of rejected) {
-      window.dispatchEvent(new MessageEvent('message', { origin, data }));
+      window.dispatchEvent(new MessageEvent('message', { origin, source: checkoutWindow(), data }));
     }
     await flush();
 
@@ -361,6 +370,29 @@ describe('<reservine-memberships>', () => {
 
     const custom = await mountElement({ partner: 'fitflow', 'buy-text': 'Join now', plan: '12' });
     expect(shadow(custom).querySelector('.rm-buy')?.getAttribute('aria-label')).toBe('Join now – Pro');
+  });
+
+  it('acts on a purchase only from the open checkout\'s own frame, never another same-origin frame', async () => {
+    const element = await mountElement({ partner: 'fitflow', 'success-url': 'https://tenant.cz/thanks' });
+    const detailSpy = vi.fn();
+    element.addEventListener(RESERVINE_MEMBERSHIP_PURCHASED_EVENT, detailSpy);
+    element.open(12);
+    await flush();
+
+    // A second Reservine widget on the page shares the origin, not the checkout window.
+    const other = document.createElement('iframe');
+    document.body.appendChild(other);
+    purchasedMessage(element, 1, 12, other.contentWindow);
+    purchasedMessage(element, 1, 12, null);
+    await flush();
+    expect(detailSpy).not.toHaveBeenCalled();
+    expect(element.opened).toBe(true);
+    expect(navigateTopWindow).not.toHaveBeenCalled();
+
+    purchasedMessage(element, 2, 12);
+    await flush();
+    expect(detailSpy).toHaveBeenCalledTimes(1);
+    expect(navigateTopWindow).toHaveBeenCalledWith('https://tenant.cz/thanks');
   });
 
   it('ignores purchase messages from a foreign origin', async () => {

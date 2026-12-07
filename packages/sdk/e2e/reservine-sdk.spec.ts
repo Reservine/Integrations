@@ -233,6 +233,88 @@ test.describe('Reservine SDK playground', () => {
     expect(page.url()).toBe(url);
   });
 
+  // `page.goBack()` is the browser's own traversal (DevTools history navigation), not a script on
+  // the page. It steps to the previous entry directly, so Chrome's Back-button rule that skips
+  // entries pushed without a user gesture, Android's back key and iOS edge-swipe are not modelled.
+  test('closes on the browser\'s own Back without leaving the page, opened by a tap or by the host with no gesture', async (
+    { page },
+    testInfo
+  ) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
+
+    const dialog = page.getByRole('dialog', { name: 'Booking' });
+    const state = page.getByTestId('open-state');
+
+    await page.getByTestId('wrapped-trigger').tap();
+    await expect(dialog).toBeVisible();
+    const url = page.url();
+    await page.goBack();
+    await expect(dialog).toBeHidden();
+    await expect(state).toHaveText('closed');
+    expect(page.url()).toBe(url);
+
+    // The host opens it as the page loads (an adapter's `open` prop), before any gesture.
+    await page.addInitScript(() => {
+      const openWhenReady = () => {
+        const element = document.querySelector('[data-testid="wrapped-button"]') as
+          | (HTMLElement & { open(): void })
+          | null;
+        // The element renders its trigger once its component is up; open() before that is lost.
+        if (!element?.shadowRoot?.querySelector('button')) return void setTimeout(openWhenReady, 20);
+        (window as Window & { activeAtOpen?: boolean }).activeAtOpen = navigator.userActivation.hasBeenActive;
+        element.open();
+      };
+      void customElements.whenDefined('reservine-button').then(openWhenReady);
+    });
+    await page.goto('/?opened-by-host');
+    await expect(dialog).toBeVisible();
+    expect(await page.evaluate(() => (window as Window & { activeAtOpen?: boolean }).activeAtOpen)).toBe(false);
+    const hostUrl = page.url();
+    await page.goBack();
+    await expect(dialog).toBeHidden();
+    expect(page.url()).toBe(hostUrl);
+  });
+
+  test('hands back the host\'s own inline overflow and gutter declarations with their !important', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
+
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('style', 'overflow-y: scroll !important; scrollbar-gutter: stable !important');
+      document.body.setAttribute('style', 'overflow: auto !important');
+    });
+    const declarations = () =>
+      page.evaluate(() =>
+        [
+          [document.documentElement, ['overflow-x', 'overflow-y', 'scrollbar-gutter']],
+          [document.body, ['overflow-x', 'overflow-y']]
+        ].flatMap(([element, properties]) =>
+          (properties as string[]).map((property) => {
+            const style = (element as HTMLElement).style;
+            return `${property}: ${style.getPropertyValue(property)} ${style.getPropertyPriority(property)}`.trim();
+          })
+        )
+      );
+    const before = await declarations();
+    expect(before).toEqual([
+      'overflow-x:',
+      'overflow-y: scroll important',
+      'scrollbar-gutter: stable important',
+      'overflow-x: auto important',
+      'overflow-y: auto important'
+    ]);
+
+    const trigger = page.getByTestId('wrapped-trigger');
+    await trigger.click();
+    const closeButton = page.getByRole('button', { name: 'Close and return to the page' });
+    await expect(closeButton).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).toBe('hidden');
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflowY)).toBe('hidden');
+
+    await closeButton.click();
+    await expect(closeButton).toBeHidden();
+    expect(await declarations()).toEqual(before);
+  });
+
   test('keeps the page scroll and hands the host its <html> and <body> styles back', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 

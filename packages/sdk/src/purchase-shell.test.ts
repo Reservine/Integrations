@@ -27,6 +27,14 @@ const html = () => document.documentElement;
 const isLocked = () => html().hasAttribute(SCROLL_LOCK_ATTRIBUTE);
 const overlayEntry = () => (window.history.state as Record<string, unknown> | null)?.[OVERLAY_HISTORY_KEY];
 
+const bookingFrame = () => document.querySelector<HTMLIFrameElement>('iframe[title="Reservine"]');
+
+/** The embedded app posting to the host: from this booking's own frame unless another source is given. */
+const post = (data: unknown, source: Window | null = bookingFrame()?.contentWindow ?? null) =>
+  window.dispatchEvent(
+    new MessageEvent('message', { origin: new URL(bookingFrame()?.src ?? 'about:blank').origin, source, data })
+  );
+
 const openChanges = (element: HTMLElement) => {
   const changes: boolean[] = [];
   element.addEventListener('reservine-open-change', (event) => changes.push((event as CustomEvent).detail.open));
@@ -288,6 +296,83 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect(overlayEntry()).toBeUndefined();
   });
 
+  it('resumes where the visitor was when the same booking reopens; the app\'s Close or another booking starts fresh', async () => {
+    const element = await mountButton();
+    trigger(element)?.click();
+    await flush();
+    const fresh = bookingFrame()?.getAttribute('src') ?? '';
+    const origin = new URL(fresh).origin;
+    const closeAndReopen = async (close: () => unknown = () => closeControl()?.click()) => {
+      const popped = nextPopState();
+      close();
+      await popped;
+      await flush();
+      trigger(element)?.click();
+      await flush();
+    };
+
+    post({ type: 'reservine-navigation', route: `${origin}/branch/1/services` });
+    // Another same-origin Reservine frame on the page does not move this booking.
+    const other = document.createElement('iframe');
+    document.body.appendChild(other);
+    post({ type: 'reservine-navigation', route: `${origin}/elsewhere` }, other.contentWindow);
+    await closeAndReopen();
+    expect(bookingFrame()?.getAttribute('src')).toBe(`${origin}/branch/1/services`);
+
+    // Reopened again without moving on: still there.
+    await closeAndReopen();
+    expect(bookingFrame()?.getAttribute('src')).toBe(`${origin}/branch/1/services`);
+
+    // The app's own Close ends the booking: the next one starts at the beginning.
+    post({ type: 'reservine-navigation', route: `${origin}/branch/1/done` });
+    await closeAndReopen(() => post({ type: 'reservine-close' }));
+    // The booking's own start url again (a new `_cb` cache-buster aside).
+    const restarted = new URL(bookingFrame()?.getAttribute('src') ?? '');
+    restarted.searchParams.delete('_cb');
+    const start = new URL(fresh);
+    start.searchParams.delete('_cb');
+    expect(restarted.toString()).toBe(start.toString());
+
+    // Another booking (here another service) starts at its own url, never the last one's route.
+    post({ type: 'reservine-navigation', route: `${origin}/branch/1/services` });
+    await closeAndReopen(() => {
+      element.setAttribute('service', '5');
+      closeControl()?.click();
+    });
+    expect(new URL(bookingFrame()?.getAttribute('src') ?? '').searchParams.get('service')).toBe('5');
+  });
+
+  it('hands the page back at once on close: the exiting overlay is inert and no longer modal while its exit plays', async () => {
+    let finishExit: () => void = () => {};
+    const finished = new Promise<void>((resolve) => (finishExit = resolve));
+    // jsdom has no WAAPI: give the overlay one exit animation that is still running.
+    Object.defineProperty(Element.prototype, 'getAnimations', {
+      configurable: true,
+      value: () => [{ finished }]
+    });
+    try {
+      const element = await mountButton();
+      trigger(element)?.focus();
+      trigger(element)?.click();
+      await flush();
+      expect(overlays()[0].hasAttribute('inert')).toBe(false);
+
+      closeControl()?.click();
+      await flush();
+      expect(overlays()).toHaveLength(1);
+      expect(overlays()[0].dataset.state).toBe('closing');
+      expect(overlays()[0].hasAttribute('inert')).toBe(true);
+      expect(document.querySelector('[role="dialog"]')?.hasAttribute('aria-modal')).toBe(false);
+      expect(element.shadowRoot?.activeElement).toBe(trigger(element));
+
+      finishExit();
+      await flush();
+      expect(overlays()).toHaveLength(0);
+    } finally {
+      delete (Element.prototype as Partial<Element>).getAnimations;
+    }
+  });
+
   it('follows the opened property both ways', async () => {
     const element = await mountButton();
     const changes = openChanges(element);
@@ -423,6 +508,23 @@ describe('the classic modal (a desktop with a mouse)', () => {
     await flush();
     expect(document.querySelectorAll('iframe[title="Reservine"]')).toHaveLength(1);
     expect(document.querySelector('iframe[title="Reservine"]')).not.toBe(first);
+  });
+
+  it('resumes where the visitor was when the same booking reopens', async () => {
+    const element = await mountButton();
+    trigger(element)?.click();
+    await flush();
+    const origin = new URL(bookingFrame()?.src ?? '').origin;
+
+    post({ type: 'reservine-navigation', route: `${origin}/branch/1/services` });
+    const popped = nextPopState();
+    modalCloses()[0]?.click();
+    await popped;
+    await flush();
+    trigger(element)?.click();
+    await flush();
+
+    expect(bookingFrame()?.getAttribute('src')).toBe(`${origin}/branch/1/services`);
   });
 
   it('lets several open modals answer Escape and hold focus only on the topmost, and keeps the body locked until the last closes', async () => {
