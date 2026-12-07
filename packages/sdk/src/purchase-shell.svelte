@@ -41,7 +41,7 @@
   export let disableUseOfAdjustedFontSize: boolean = false;
   /** Called whenever the open state flips (the element re-dispatches it on its host). */
   export let onOpenChange: (open: boolean) => void = () => {};
-  /** Messages from the iframe origin that are not navigation messages. */
+  /** Messages from the shell's own frame that the shell does not handle itself (a purchase). */
   export let onMessage: ((data: unknown) => void) | undefined = undefined;
   /** Render the built-in trigger button (`slot="trigger"`); elements with their own CTAs pass false. */
   export let withTrigger: boolean = true;
@@ -60,10 +60,6 @@
 
   let phase: Phase = 'closed';
   let iframeSrc = '';
-  /** Where the visitor last was inside the booking (`reservine-navigation`); the next open resumes there. */
-  let pendingIframeSrc = '';
-  /** The url the booking last opened with: a saved route resumes only an open that would load the same one. */
-  let openedWith = '';
   let root: HTMLDivElement | undefined;
   let frame: HTMLIFrameElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
@@ -143,13 +139,9 @@
     if (phase === 'closed') detectDevice();
 
     injectMainStyles();
-    const fresh = nextIframeSrc();
-    // Another plan, service or font size is another booking: it starts at its own url.
-    const booking = bookingKey(fresh);
-    if (booking !== openedWith) pendingIframeSrc = '';
-    openedWith = booking;
-    // An overlay still playing its exit keeps its iframe where it is; anything else resumes or starts.
-    if (phase === 'closed') iframeSrc = pendingIframeSrc || fresh;
+    // Every open starts the booking fresh at the url the element asks for now (its plan,
+    // service and font size), a reopen during the overlay's exit included.
+    iframeSrc = nextIframeSrc();
     if (!useModal) {
       // The modal restores focus and locks the body scroll itself, as it always has.
       opener = focusedElement() ?? triggerButton ?? null;
@@ -220,17 +212,6 @@
     clearTimeout(exitTimer);
     if (phase !== 'closing') return;
     phase = 'closed';
-  }
-
-  /** A booking's identity: its url without the cache-buster (`_cb`) every open adds. */
-  function bookingKey(url: string): string {
-    try {
-      const parsed = new URL(url);
-      parsed.searchParams.delete('_cb');
-      return parsed.toString();
-    } catch {
-      return url;
-    }
   }
 
   /** The modal's slot lives in its portal outside the shadow DOM, so the iframe is built by hand. */
@@ -308,7 +289,7 @@
   /**
    * Every message must come from this shell's own frame, not only its origin: another
    * same-origin Reservine frame on the page (a second widget, the booking button) must not
-   * close a window it does not sit in, move its resume point or set off its purchase redirect.
+   * close a window it does not sit in or set off its purchase redirect.
    */
   const handleMessage = (event: MessageEvent<unknown>) => {
     const origin = currentOrigin();
@@ -319,40 +300,23 @@
     const message = parseReservineMessage(event.data);
     if (!message) return;
 
-    if (message.type === IntegrationConstants.reservineNavigation) {
-      const nextUrl = new URL(message.route, origin);
-      if (nextUrl.origin === origin) pendingIframeSrc = nextUrl.toString();
-      return;
-    }
-
     // The embedded app has its own "Close" action (after a purchase): it cannot reach the
-    // host's overlay, so it asks and the shell closes exactly as its own control does. The
-    // booking is over: the next open starts a new one.
+    // host's overlay, so it asks and the shell closes exactly as its own control does.
     if (message.type === IntegrationConstants.reservineClose) {
-      pendingIframeSrc = '';
       hide();
       return;
     }
 
-    // A finished purchase is not a place to come back to.
-    if (message.type === IntegrationConstants.reservineMembershipPurchased) pendingIframeSrc = '';
     onMessage?.(message);
   };
 
-  type ReservineNavigationMessage = {
-    type: typeof IntegrationConstants.reservineNavigation;
-    route: string;
-  };
   type ReservineMembershipPurchasedMessage = {
     type: typeof IntegrationConstants.reservineMembershipPurchased;
     orderId: number;
     planId: number;
   };
   type ReservineCloseMessage = { type: typeof IntegrationConstants.reservineClose };
-  type ReservineMessage =
-    | ReservineNavigationMessage
-    | ReservineMembershipPurchasedMessage
-    | ReservineCloseMessage;
+  type ReservineMessage = ReservineMembershipPurchasedMessage | ReservineCloseMessage;
 
   const isPlainObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -365,16 +329,13 @@
   /**
    * Only messages the Reservine app is known to post get through: a plain object
    * with a `reservine-` typed name whose payload matches that type's schema.
-   * Unknown types and malformed payloads are dropped before `onMessage`.
+   * Unknown types and malformed payloads are dropped before `onMessage`, and so is the app's
+   * `reservine-navigation`: every open starts the booking fresh, so where it was is never kept.
    */
   const parseReservineMessage = (value: unknown): ReservineMessage | null => {
     if (!isPlainObject(value)) return null;
     const type = value.type;
     if (typeof type !== 'string' || !type.startsWith('reservine-')) return null;
-
-    if (type === IntegrationConstants.reservineNavigation) {
-      return typeof value.route === 'string' ? { type, route: value.route } : null;
-    }
 
     if (type === IntegrationConstants.reservineClose) return { type };
 
