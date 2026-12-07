@@ -57,20 +57,21 @@ test.describe('Reservine SDK playground', () => {
       .toBe(expectedTenantOrigin);
   });
 
-  test('supports controlled desktop modal open, close, Escape, events, and focus restoration', async (
+  test('supports controlled desktop open, close, Escape, backdrop, events, and focus restoration', async (
     { page },
     testInfo
   ) => {
-    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-modal journey');
+    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-panel journey');
 
     const openControl = page.getByTestId('open-controlled');
     const wrappedButton = page.getByTestId('wrapped-button');
     const state = page.getByTestId('open-state');
-    const dialog = page.getByRole('dialog', { name: 'Reservine booking' });
+    const dialog = page.getByRole('dialog', { name: 'Booking' });
+    const close = dialog.getByRole('button', { name: 'Close and return to the page' });
 
     await openControl.click();
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Close modal' })).toBeFocused();
+    await expect(close).toBeFocused();
     await expect(state).toHaveText('open');
 
     await wrappedButton.evaluate((element: HTMLElement & { close: () => void }) => element.close());
@@ -83,10 +84,17 @@ test.describe('Reservine SDK playground', () => {
     await expect(dialog).toBeHidden();
     await expect(state).toHaveText('closed');
     await expect(openControl).toBeFocused();
+
+    // A centred panel over a backdrop: a click beside the panel closes it.
+    await openControl.click();
+    await expect(dialog).toBeVisible();
+    await page.mouse.click(8, 8);
+    await expect(dialog).toBeHidden();
+    await expect(state).toHaveText('closed');
   });
 
   test('reliably attaches the booking iframe for controlled desktop open', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-modal journey');
+    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-panel journey');
 
     await page.goto('about:blank');
     await page.addScriptTag({ path: 'dist/cdn/sdk.js' });
@@ -100,27 +108,36 @@ test.describe('Reservine SDK playground', () => {
     await expect.poll(() => button.evaluate((element) => typeof (element as { open?: unknown }).open)).toBe('function');
     await button.evaluate((element) => (element as HTMLElement & { open: () => void }).open());
 
-    await expect(page.getByRole('dialog', { name: 'Reservine booking' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Booking' })).toBeVisible();
     await expect(page.locator('iframe[title="Reservine"]')).toHaveAttribute(
       'src',
       /^https:\/\/mytimegym\.reservine\.me\//
     );
   });
 
-  test('supports the mobile drawer open and close event contract', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'mobile-chromium', 'Mobile-drawer journey');
+  test('opens a full-screen overlay on phones and closes it with the close control', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
     const wrappedButton = page.getByTestId('wrapped-button');
     const state = page.getByTestId('open-state');
 
     await wrappedButton.getByTestId('wrapped-trigger').click();
 
-    const closeButton = page.getByRole('button', { name: 'Close booking' });
+    const dialog = page.getByRole('dialog', { name: 'Booking' });
+    const closeButton = dialog.getByRole('button', { name: 'Close and return to the page' });
     const iframe = page.locator('iframe[title="Reservine"]');
     await expect(closeButton).toBeVisible();
     await expect(iframe).toHaveCount(1);
     await expect(iframe).toHaveAttribute('src', /^https:\/\/mytimegym\.reservine\.me\//);
     await expect(state).toHaveText('open');
+
+    const viewport = page.viewportSize();
+    await expect
+      .poll(async () => {
+        const box = await dialog.boundingBox();
+        return box && viewport ? [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)] : null;
+      })
+      .toEqual([0, 0, viewport?.width, viewport?.height]);
 
     await closeButton.click();
     await expect(closeButton).toBeHidden();
@@ -128,49 +145,81 @@ test.describe('Reservine SDK playground', () => {
     await expect(state).toHaveText('closed');
   });
 
-  test('restores the page scroll instantly on close under a host smooth-scroll rule', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'mobile-chromium', 'The drawer pins the body and restores the scroll');
+  test('closes on back without leaving the page, and keeps the history clean after the close control', async (
+    { page },
+    testInfo
+  ) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
+
+    const url = page.url();
+    const trigger = page.getByTestId('wrapped-trigger');
+    const dialog = page.getByRole('dialog', { name: 'Booking' });
+    const state = page.getByTestId('open-state');
+
+    await trigger.click();
+    await expect(dialog).toBeVisible();
+    await page.evaluate(() => history.back());
+    await expect(dialog).toBeHidden();
+    await expect(state).toHaveText('closed');
+    expect(page.url()).toBe(url);
+
+    await trigger.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close and return to the page' }).click();
+    await expect(dialog).toBeHidden();
+    // The close control took the overlay's own history entry back off.
+    await expect.poll(() => page.evaluate(() => (history.state as Record<string, unknown> | null)?.__reservineOverlay)).toBeUndefined();
+    expect(page.url()).toBe(url);
+  });
+
+  test('keeps the page scroll and hands the host its <html> and <body> styles back', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
     await page.addStyleTag({ content: 'html { scroll-behavior: smooth !important; } body { padding-bottom: 200vh; }' });
     const trigger = page.getByTestId('wrapped-trigger');
     await trigger.evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
     const before = await page.evaluate(() => Math.round(window.scrollY));
     expect(before).toBeGreaterThan(100);
-    const near = (y: number) => Math.abs(y - before) <= 2;
+    const styles = () =>
+      page.evaluate(() => [document.documentElement.getAttribute('style'), document.body.getAttribute('style')]);
+    const stylesBefore = await styles();
 
     await trigger.click();
-    const closeButton = page.getByRole('button', { name: 'Close booking' });
+    const closeButton = page.getByRole('button', { name: 'Close and return to the page' });
     await expect(closeButton).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflow)).toBe('hidden');
+    expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(before);
 
-    await page.evaluate(() => {
-      const samples: number[] = [];
-      (window as Window & { scrollSamples?: number[] }).scrollSamples = samples;
-      const tick = () => {
-        samples.push(Math.round(window.scrollY));
-        if (samples.length < 120) requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    });
-    await closeButton.click();
-    await expect.poll(async () => near(await page.evaluate(() => window.scrollY))).toBe(true);
-
-    // Pinned at 0 while open, then straight back — no smooth-scroll frames in between.
-    const samples = await page.evaluate(() => (window as Window & { scrollSamples?: number[] }).scrollSamples ?? []);
-    expect(samples.filter((y) => y > 2 && !near(y))).toEqual([]);
+    await page.getByTestId('wrapped-button').evaluate((element: HTMLElement & { close: () => void }) => element.close());
+    await expect(closeButton).toBeHidden();
+    expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(before);
+    expect(await styles()).toEqual(stylesBefore);
   });
 
-  test('hands the host its <html> scroll styles back after a programmatic drawer close', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'mobile-chromium', 'Mobile-drawer journey');
+  test('three buttons on one page each open and close, and the page stays tappable after', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
-    const wrappedButton = page.getByTestId('wrapped-button');
-    const html = page.locator('html');
-    await wrappedButton.getByTestId('wrapped-trigger').click();
-    await expect(page.getByRole('button', { name: 'Close booking' })).toBeVisible();
-    await expect(html).toHaveAttribute('style', /overscroll-behavior: none/);
+    await page.evaluate(() => {
+      for (const label of ['First', 'Second', 'Third']) {
+        const element = document.createElement('reservine-button');
+        element.setAttribute('partner', 'mytimegym');
+        element.setAttribute('text', `${label} booking`);
+        document.querySelector('main')?.prepend(element);
+      }
+    });
+    const dialog = page.getByRole('dialog', { name: 'Booking' });
 
-    await wrappedButton.evaluate((element: HTMLElement & { close: () => void }) => element.close());
-    await expect(page.getByRole('button', { name: 'Close booking' })).toBeHidden();
-    await expect(html).not.toHaveAttribute('style', /scroll-behavior/);
+    for (const label of ['First', 'Second', 'Third']) {
+      await page.getByRole('button', { name: `${label} booking` }).click();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Close and return to the page' }).click();
+      await expect(dialog).toBeHidden();
+    }
+
+    await expect(page.locator('[data-reservine-overlay]')).toHaveCount(0);
+    // A host control under where the overlay was takes the tap.
+    await page.getByTestId('open-controlled').click();
+    await expect(page.getByTestId('open-state')).toHaveText('open');
   });
 
   test('reserves one typical card row while loading, so the plans replace it without a shift', async ({ page }) => {

@@ -104,7 +104,7 @@ describe('<reservine-memberships>', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeAll(async () => {
-    // Desktop, non-touch → the purchase shell uses the modal (plain DOM, jsdom-safe).
+    // A desktop, non-touch page; the purchase shell itself no longer asks.
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query.includes('min-width'),
       media: query,

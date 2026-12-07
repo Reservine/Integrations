@@ -5,6 +5,9 @@ import { defineConfig } from 'vite';
 
 import { version } from './package.json';
 
+// Devbox serves the playground at its front-door domain; Vite's host check must allow it.
+const frontDoorDomain = process.env.DEVBOX_FRONTDOOR_DOMAIN;
+
 const frameworkPeers = ['@angular/core', 'react', 'react/jsx-runtime', 'svelte', 'vue'];
 
 export default defineConfig({
@@ -12,6 +15,7 @@ export default defineConfig({
   // vitest resolves `svelte` to its SSR entry (where onMount is a no-op) unless the
   // browser condition is on; the jsdom suites mount real custom elements.
   resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
+  server: frontDoorDomain ? { allowedHosts: [`.${frontDoorDomain}`] } : undefined,
   plugins: [
     svelte({ preprocess: vitePreprocess(), exclude: '**/*.component.svelte' }),
     svelte({
