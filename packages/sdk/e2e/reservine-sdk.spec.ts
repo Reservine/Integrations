@@ -6,6 +6,10 @@ import type { ReservineMembershipsData } from '../src/contract';
 
 const expectedTenantOrigin = 'https://mytimegym.reservine.me';
 
+/** The page's place in its own history (Chromium's Navigation API): the booking's entry is one above the host's. */
+const historyIndex = (page: import('@playwright/test').Page) =>
+  page.evaluate(() => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index);
+
 test.describe('Reservine SDK playground', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
@@ -64,6 +68,7 @@ test.describe('Reservine SDK playground', () => {
     test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-modal journey');
 
     const url = page.url();
+    const hostIndex = await historyIndex(page);
     const openControl = page.getByTestId('open-controlled');
     const wrappedButton = page.getByTestId('wrapped-button');
     const state = page.getByTestId('open-state');
@@ -100,7 +105,7 @@ test.describe('Reservine SDK playground', () => {
     await expect(dialog).toBeHidden();
     await expect(state).toHaveText('closed');
     expect(page.url()).toBe(url);
-    await expect.poll(() => page.evaluate(() => (history.state as Record<string, unknown> | null)?.__reservineOverlay)).toBeUndefined();
+    await expect.poll(() => historyIndex(page)).toBe(hostIndex);
   });
 
   test('reliably attaches the booking iframe for controlled desktop open', async ({ page }, testInfo) => {
@@ -213,6 +218,8 @@ test.describe('Reservine SDK playground', () => {
     test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
     const url = page.url();
+    const hostState = await page.evaluate(() => history.state as unknown);
+    const hostIndex = await historyIndex(page);
     const trigger = page.getByTestId('wrapped-trigger');
     const dialog = page.getByRole('dialog', { name: 'Booking' });
     const state = page.getByTestId('open-state');
@@ -226,20 +233,20 @@ test.describe('Reservine SDK playground', () => {
 
     await trigger.click();
     await expect(dialog).toBeVisible();
+    // The booking's entry carries the host's own state, as the host wrote it.
+    expect(await historyIndex(page)).toBe(hostIndex + 1);
+    expect(await page.evaluate(() => history.state as unknown)).toEqual(hostState);
     await dialog.getByRole('button', { name: 'Close and return to the page' }).click();
     await expect(dialog).toBeHidden();
     // The close control took the overlay's own history entry back off.
-    await expect.poll(() => page.evaluate(() => (history.state as Record<string, unknown> | null)?.__reservineOverlay)).toBeUndefined();
+    await expect.poll(() => historyIndex(page)).toBe(hostIndex);
     expect(page.url()).toBe(url);
   });
 
   // `page.goBack()` is the browser's own traversal (DevTools history navigation), not a script on
   // the page. It steps to the previous entry directly, so Chrome's Back-button rule that skips
   // entries pushed without a user gesture, Android's back key and iOS edge-swipe are not modelled.
-  test('closes on the browser\'s own Back without leaving the page, opened by a tap or by the host with no gesture', async (
-    { page },
-    testInfo
-  ) => {
+  test('closes on the browser\'s own Back without leaving the page, opened by a tap', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
     const dialog = page.getByRole('dialog', { name: 'Booking' });
@@ -252,31 +259,36 @@ test.describe('Reservine SDK playground', () => {
     await expect(dialog).toBeHidden();
     await expect(state).toHaveText('closed');
     expect(page.url()).toBe(url);
+  });
 
-    // The host opens it as the page loads (an adapter's `open` prop), before any gesture: in a
-    // fresh tab, because Chromium can carry the tap's sticky activation into the next document.
-    const hostPage = await page.context().newPage();
-    const hostDialog = hostPage.getByRole('dialog', { name: 'Booking' });
-    await hostPage.addInitScript(() => {
+  test('closes on the browser\'s own Back without leaving the page, opened by the host as the page loads', async (
+    { page },
+    testInfo
+  ) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
+
+    // The host opens it from a script as the page loads (an adapter's `open` prop), never from a
+    // tap. Whether the page counts as activated is not asserted: `page.goBack()` does not apply
+    // Chrome's skip of entries pushed without a gesture (above), and the harness itself can mark
+    // a fresh page activated, which made that precondition flaky.
+    await page.addInitScript(() => {
       const openWhenReady = () => {
         const element = document.querySelector('[data-testid="wrapped-button"]') as
           | (HTMLElement & { open(): void })
           | null;
         // The element renders its trigger once its component is up; open() before that is lost.
         if (!element?.shadowRoot?.querySelector('button')) return void setTimeout(openWhenReady, 20);
-        (window as Window & { activeAtOpen?: boolean }).activeAtOpen = navigator.userActivation.hasBeenActive;
         element.open();
       };
       void customElements.whenDefined('reservine-button').then(openWhenReady);
     });
-    await hostPage.goto('/?opened-by-host');
-    await expect(hostDialog).toBeVisible();
-    expect(await hostPage.evaluate(() => (window as Window & { activeAtOpen?: boolean }).activeAtOpen)).toBe(false);
-    const hostUrl = hostPage.url();
-    await hostPage.goBack();
-    await expect(hostDialog).toBeHidden();
-    expect(hostPage.url()).toBe(hostUrl);
-    await hostPage.close();
+    await page.goto('/?opened-by-host');
+    const dialog = page.getByRole('dialog', { name: 'Booking' });
+    await expect(dialog).toBeVisible();
+    const url = page.url();
+    await page.goBack();
+    await expect(dialog).toBeHidden();
+    expect(page.url()).toBe(url);
   });
 
   test('hands back the host\'s own inline overflow and gutter declarations with their !important', async ({ page }, testInfo) => {
@@ -286,6 +298,8 @@ test.describe('Reservine SDK playground', () => {
       document.documentElement.setAttribute('style', 'overflow-y: scroll !important; scrollbar-gutter: stable !important');
       document.body.setAttribute('style', 'overflow: auto !important');
     });
+    // A host stylesheet rule with !important must not outrank the lock either.
+    await page.addStyleTag({ content: 'html { overflow-y: scroll !important; } body { overflow-y: auto !important; }' });
     const declarations = () =>
       page.evaluate(() =>
         [
