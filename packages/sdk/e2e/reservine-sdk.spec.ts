@@ -253,8 +253,11 @@ test.describe('Reservine SDK playground', () => {
     await expect(state).toHaveText('closed');
     expect(page.url()).toBe(url);
 
-    // The host opens it as the page loads (an adapter's `open` prop), before any gesture.
-    await page.addInitScript(() => {
+    // The host opens it as the page loads (an adapter's `open` prop), before any gesture: in a
+    // fresh tab, because Chromium can carry the tap's sticky activation into the next document.
+    const hostPage = await page.context().newPage();
+    const hostDialog = hostPage.getByRole('dialog', { name: 'Booking' });
+    await hostPage.addInitScript(() => {
       const openWhenReady = () => {
         const element = document.querySelector('[data-testid="wrapped-button"]') as
           | (HTMLElement & { open(): void })
@@ -266,13 +269,14 @@ test.describe('Reservine SDK playground', () => {
       };
       void customElements.whenDefined('reservine-button').then(openWhenReady);
     });
-    await page.goto('/?opened-by-host');
-    await expect(dialog).toBeVisible();
-    expect(await page.evaluate(() => (window as Window & { activeAtOpen?: boolean }).activeAtOpen)).toBe(false);
-    const hostUrl = page.url();
-    await page.goBack();
-    await expect(dialog).toBeHidden();
-    expect(page.url()).toBe(hostUrl);
+    await hostPage.goto('/?opened-by-host');
+    await expect(hostDialog).toBeVisible();
+    expect(await hostPage.evaluate(() => (window as Window & { activeAtOpen?: boolean }).activeAtOpen)).toBe(false);
+    const hostUrl = hostPage.url();
+    await hostPage.goBack();
+    await expect(hostDialog).toBeHidden();
+    expect(hostPage.url()).toBe(hostUrl);
+    await hostPage.close();
   });
 
   test('hands back the host\'s own inline overflow and gutter declarations with their !important', async ({ page }, testInfo) => {
