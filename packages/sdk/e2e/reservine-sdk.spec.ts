@@ -57,22 +57,24 @@ test.describe('Reservine SDK playground', () => {
       .toBe(expectedTenantOrigin);
   });
 
-  test('supports controlled desktop open, close, Escape, backdrop, events, and focus restoration', async (
+  test('supports controlled desktop modal open, close, Escape, the dimmed page, back, events, and focus restoration', async (
     { page },
     testInfo
   ) => {
-    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-panel journey');
+    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-modal journey');
 
+    const url = page.url();
     const openControl = page.getByTestId('open-controlled');
     const wrappedButton = page.getByTestId('wrapped-button');
     const state = page.getByTestId('open-state');
-    const dialog = page.getByRole('dialog', { name: 'Booking' });
-    const close = dialog.getByRole('button', { name: 'Close and return to the page' });
+    // A desktop with a mouse keeps the SDK 1.5 modal, never the full-screen overlay.
+    const dialog = page.getByRole('dialog', { name: 'Reservine booking' });
 
     await openControl.click();
     await expect(dialog).toBeVisible();
-    await expect(close).toBeFocused();
+    await expect(dialog.getByRole('button', { name: 'Close modal' })).toBeFocused();
     await expect(state).toHaveText('open');
+    await expect(page.locator('[data-reservine-overlay]')).toHaveCount(0);
 
     await wrappedButton.evaluate((element: HTMLElement & { close: () => void }) => element.close());
     await expect(dialog).toBeHidden();
@@ -85,16 +87,24 @@ test.describe('Reservine SDK playground', () => {
     await expect(state).toHaveText('closed');
     await expect(openControl).toBeFocused();
 
-    // A centred panel over a backdrop: a click beside the panel closes it.
     await openControl.click();
     await expect(dialog).toBeVisible();
-    await page.mouse.click(8, 8);
+    await page.mouse.click(4, 4);
     await expect(dialog).toBeHidden();
     await expect(state).toHaveText('closed');
+
+    // Back closes it and stays on the page.
+    await openControl.click();
+    await expect(dialog).toBeVisible();
+    await page.evaluate(() => history.back());
+    await expect(dialog).toBeHidden();
+    await expect(state).toHaveText('closed');
+    expect(page.url()).toBe(url);
+    await expect.poll(() => page.evaluate(() => (history.state as Record<string, unknown> | null)?.__reservineOverlay)).toBeUndefined();
   });
 
   test('reliably attaches the booking iframe for controlled desktop open', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-panel journey');
+    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-modal journey');
 
     await page.goto('about:blank');
     await page.addScriptTag({ path: 'dist/cdn/sdk.js' });
@@ -108,11 +118,62 @@ test.describe('Reservine SDK playground', () => {
     await expect.poll(() => button.evaluate((element) => typeof (element as { open?: unknown }).open)).toBe('function');
     await button.evaluate((element) => (element as HTMLElement & { open: () => void }).open());
 
-    await expect(page.getByRole('dialog', { name: 'Booking' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Reservine booking' })).toBeVisible();
     await expect(page.locator('iframe[title="Reservine"]')).toHaveAttribute(
       'src',
       /^https:\/\/mytimegym\.reservine\.me\//
     );
+  });
+
+  test('three buttons on a desktop page each open and close the modal, and the page scrolls after', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-modal journey');
+
+    await page.evaluate(() => {
+      for (const label of ['First', 'Second', 'Third']) {
+        const element = document.createElement('reservine-button');
+        element.setAttribute('partner', 'mytimegym');
+        element.setAttribute('text', `${label} booking`);
+        document.querySelector('main')?.prepend(element);
+      }
+    });
+    const dialog = page.getByRole('dialog', { name: 'Reservine booking' });
+
+    for (const label of ['First', 'Second', 'Third']) {
+      await page.getByRole('button', { name: `${label} booking` }).click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toHaveCount(1);
+      await dialog.getByRole('button', { name: 'Close modal' }).click();
+      await expect(dialog).toBeHidden();
+    }
+
+    expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
+    await page.getByTestId('open-controlled').click();
+    await expect(page.getByTestId('open-state')).toHaveText('open');
+  });
+
+  test.describe('on a touch tablet', () => {
+    test.use({ viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true });
+
+    test('opens the full-screen overlay, not the modal, even at desktop width', async ({ page }, testInfo) => {
+      test.skip(testInfo.project.name !== 'desktop-chromium', 'One Chromium tablet emulation');
+
+      expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+      await page.getByTestId('wrapped-trigger').tap();
+
+      const dialog = page.getByRole('dialog', { name: 'Booking' });
+      await expect(dialog).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Reservine booking' })).toHaveCount(0);
+      await expect
+        .poll(async () => {
+          const box = await dialog.boundingBox();
+          return box ? [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)] : null;
+        })
+        .toEqual([0, 0, 1180, 820]);
+
+      await dialog.getByRole('button', { name: 'Close and return to the page' }).tap();
+      await expect(dialog).toBeHidden();
+      await expect(page.getByTestId('open-state')).toHaveText('closed');
+    });
   });
 
   test('opens a full-screen overlay on phones and closes it with the close control', async ({ page }, testInfo) => {

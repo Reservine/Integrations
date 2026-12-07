@@ -8,20 +8,26 @@
 
 <script lang="ts">
   /**
-   * The ONE booking surface shared by `<reservine-button>` and `<reservine-memberships>`:
-   * a full-screen overlay on phones and a centred panel from 768px up, both with one header
-   * (close control + title) over the portaled `allow="payment"` iframe. No drawer, no drag:
-   * the iframe swallows every touch, so nothing but the header could ever move a sheet.
+   * The ONE booking surface shared by `<reservine-button>` and `<reservine-memberships>`,
+   * around the `allow="payment"` iframe. Two forms, chosen when it opens:
    *
-   * It owns the open/close lifecycle: the enter and exit motion (the exit plays before the
-   * overlay unmounts), focus in and back, the focus trap, the counted page scroll lock, the
-   * history entry that lets back close it, Escape and the backdrop. It also holds the typed
-   * iframe-message gate, the zoom-adjusted font size and the document-level styles.
-   * Elements decide WHAT url to load (`buildUrl`) and WHAT to do with element-specific
-   * messages (`onMessage`).
+   * - a desktop with a mouse (at least 1024px wide, no coarse pointer) gets the classic
+   *   centred modal (`components/modal`), unchanged since SDK 1.5: its own look, close
+   *   control, Escape, backdrop, focus and body scroll lock;
+   * - everything else (phones, tablets, touch laptops, narrow windows) gets a full-screen
+   *   overlay with one header (close control + title). No drawer, no drag: the iframe
+   *   swallows every touch, so nothing but the header could ever move a sheet.
+   *
+   * Both share the open/close lifecycle here: the history entry that lets back close it, the
+   * topmost-only Escape and focus trap when several are open, and the embedded app's Close.
+   * The overlay also owns its enter and exit motion (the exit plays before it unmounts), focus
+   * in and back, and the counted page scroll lock. The typed iframe-message gate, the
+   * zoom-adjusted font size and the document-level styles live here too. Elements decide WHAT
+   * url to load (`buildUrl`) and WHAT to do with element-specific messages (`onMessage`).
    */
   import { onDestroy, onMount, tick } from 'svelte';
 
+  import * as Modal from './components/modal';
   import { overlayCopy } from './overlay/overlay-copy';
   import { pushOverlayEntry, type OverlayHistoryEntry } from './overlay/overlay-history';
   import { lockPageScroll } from './overlay/scroll-lock';
@@ -65,6 +71,10 @@
   let historyEntry: OverlayHistoryEntry | null = null;
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
+  /** The classic modal (a desktop with a mouse) instead of the full-screen overlay; set while closed. */
+  let useModal = false;
+  /** The modal's iframe: mounted into the modal's portal outside every shadow root, gone on close. */
+  let modalIframe: HTMLIFrameElement | undefined;
   const stackId = Symbol('reservine-overlay');
   const isTopmost = (): boolean => openStack[openStack.length - 1] === stackId;
   const leaveStack = (): void => {
@@ -107,14 +117,30 @@
     else if (!next && phase === 'open') hide();
   }
 
+  /** A desktop with a mouse gets the classic modal; touch and narrow screens get the overlay. */
+  function detectDevice(): void {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      useModal = false;
+      return;
+    }
+    const isDesktopSize = window.matchMedia('(min-width: 1024px)').matches;
+    const isTouchDevice = window.matchMedia('(pointer: coarse)').matches;
+    useModal = isDesktopSize && !isTouchDevice;
+  }
+
   function show(): void {
     if (phase === 'open' || destroyed || typeof document === 'undefined') return;
     clearTimeout(exitTimer);
+    // An overlay still playing its exit reopens as itself.
+    if (phase === 'closed') detectDevice();
 
     injectMainStyles();
     iframeSrc = nextIframeSrc();
-    opener = focusedElement() ?? triggerButton ?? null;
-    releaseScroll ??= lockPageScroll();
+    if (!useModal) {
+      // The modal restores focus and locks the body scroll itself, as it always has.
+      opener = focusedElement() ?? triggerButton ?? null;
+      releaseScroll ??= lockPageScroll();
+    }
     historyEntry = pushOverlayEntry();
     leaveStack();
     openStack.push(stackId);
@@ -122,6 +148,7 @@
 
     if (!opened) opened = true;
     onOpenChange(true);
+    if (useModal) return;
     void tick().then(() => {
       if (phase === 'open') closeButton?.focus({ preventScroll: true });
     });
@@ -130,18 +157,28 @@
   /**
    * Every close goes through here: the control, Escape, the backdrop, back, the embedded
    * app's `reservine-close`, the element's `close()` and `opened = false`. The page is
-   * handed back at once (scroll, focus, taps); only the exit motion outlives this call.
+   * handed back at once (scroll, focus, taps); only the overlay's exit motion outlives this call.
    */
   function hide({ navigate = true, fromHistory = false }: { navigate?: boolean; fromHistory?: boolean } = {}): void {
     if (phase !== 'open') return;
-    phase = 'closing';
     leaveStack();
-
-    releaseScroll?.();
-    releaseScroll = null;
     const entry = historyEntry;
     historyEntry = null;
     if (!fromHistory) entry?.leave({ navigate });
+
+    if (useModal) {
+      // The modal closes at once (no exit motion); its content hands back focus and the scroll.
+      phase = 'closed';
+      removeModalIframe();
+      applyPendingIframeSrc();
+      if (opened) opened = false;
+      onOpenChange(false);
+      return;
+    }
+
+    phase = 'closing';
+    releaseScroll?.();
+    releaseScroll = null;
 
     if (opened) opened = false;
     onOpenChange(false);
@@ -169,11 +206,42 @@
     clearTimeout(exitTimer);
     if (phase !== 'closing') return;
     phase = 'closed';
-    if (pendingIframeSrc) {
-      iframeSrc = pendingIframeSrc;
-      pendingIframeSrc = '';
-    }
+    applyPendingIframeSrc();
   }
+
+  function applyPendingIframeSrc(): void {
+    if (!pendingIframeSrc) return;
+    iframeSrc = pendingIframeSrc;
+    pendingIframeSrc = '';
+  }
+
+  /** The modal's slot lives in its portal outside the shadow DOM, so the iframe is built by hand. */
+  function mountModalIframe(slotContent: Element): void {
+    if (!modalIframe) {
+      modalIframe = document.createElement('iframe');
+      modalIframe.title = 'Reservine';
+      modalIframe.allow = 'payment';
+      modalIframe.style.cssText = 'width: 100%!important; height: 100%!important; border: none!important;background:black';
+
+      const wrapper = document.createElement('div');
+      wrapper.style.cssText = 'width: 100%!important; height: 100%!important;';
+      wrapper.appendChild(modalIframe);
+      slotContent.appendChild(wrapper);
+    }
+
+    modalIframe.src = iframeSrc;
+  }
+
+  function removeModalIframe(): void {
+    if (!modalIframe) return;
+    modalIframe.parentNode?.parentNode?.removeChild(modalIframe.parentNode);
+    modalIframe = undefined;
+  }
+
+  const handleModalOpenChange = (isOpen: boolean): void => {
+    if (isOpen) show();
+    else hide();
+  };
 
   /** The focused element, through open shadow roots (a trigger inside an element's shadow). */
   function focusedElement(): HTMLElement | null {
@@ -237,7 +305,8 @@
     // Only this shell's own frame may ask: another same-origin Reservine frame on the page (a
     // second widget, the booking button) must not close a window it does not sit in.
     if (message.type === IntegrationConstants.reservineClose) {
-      if (frame?.contentWindow && event.source === frame.contentWindow) hide();
+      const ownFrame = useModal ? modalIframe : frame;
+      if (ownFrame?.contentWindow && event.source === ownFrame.contentWindow) hide();
       return;
     }
 
@@ -301,8 +370,9 @@
     hide({ fromHistory: true });
   };
 
+  // The modal answers Escape and traps focus itself; these two are the overlay's.
   const handleKeydown = (event: KeyboardEvent) => {
-    if (phase === 'open' && isTopmost() && event.key === 'Escape') {
+    if (phase === 'open' && !useModal && isTopmost() && event.key === 'Escape') {
       event.preventDefault();
       hide();
     }
@@ -310,7 +380,7 @@
 
   /** The focus trap: focus that leaves the overlay (Tab past the iframe, Shift+Tab) comes back to close. */
   const handleFocusIn = (event: FocusEvent) => {
-    if (phase !== 'open' || !isTopmost() || !root?.isConnected) return;
+    if (phase !== 'open' || useModal || !isTopmost() || !root?.isConnected) return;
     const target = event.target;
     if (target instanceof Node && root.contains(target)) return;
     closeButton?.focus({ preventScroll: true });
@@ -326,15 +396,23 @@
     };
   }
 
+  /** The form follows the window while closed; an open one never swaps under the visitor. */
+  const handleResize = () => {
+    if (phase === 'closed') detectDevice();
+  };
+
   onMount(() => {
     injectMainStyles();
+    detectDevice();
     window.addEventListener('message', handleMessage);
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('keydown', handleKeydown);
+    window.addEventListener('resize', handleResize);
     document.addEventListener('focusin', handleFocusIn);
 
     return () => {
       window.removeEventListener('message', handleMessage);
+      window.removeEventListener('resize', handleResize);
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('keydown', handleKeydown);
       document.removeEventListener('focusin', handleFocusIn);
@@ -351,6 +429,7 @@
     releaseScroll = null;
     historyEntry?.leave({ navigate: false });
     historyEntry = null;
+    removeModalIframe();
   });
 
   // --- document styles ------------------------------------------------------------
@@ -400,7 +479,11 @@
   </button>
 {/if}
 
-{#if phase !== 'closed'}
+{#if useModal}
+  <Modal.Root open={phase === 'open'} onOpenChange={handleModalOpenChange}>
+    <Modal.Content onContentReady={mountModalIframe} {isTopmost} />
+  </Modal.Root>
+{:else if phase !== 'closed'}
   <div
     bind:this={root}
     use:portal
@@ -408,8 +491,6 @@
     data-reservine-overlay=""
     data-state={phase}
   >
-    <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
-    <div class="r-ov-backdrop" data-reservine-overlay-backdrop="" on:click={() => hide()}></div>
     <div class="r-ov-panel" role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <div class="r-ov-header">
         <button

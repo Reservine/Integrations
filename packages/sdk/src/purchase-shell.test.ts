@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ReservineButtonElement } from './contract';
 import { OVERLAY_HISTORY_KEY } from './overlay/overlay-history';
@@ -33,22 +33,45 @@ const openChanges = (element: HTMLElement) => {
   return changes;
 };
 
-describe('the booking overlay', () => {
+/** The page's device: a viewport width and whether its primary pointer is coarse (touch). */
+const setDevice = ({ width, coarse }: { width: number; coarse: boolean }) => {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => {
+    const minWidth = /min-width:\s*(\d+)px/.exec(query);
+    const matches = minWidth ? width >= Number(minWidth[1]) : query.includes('pointer: coarse') ? coarse : false;
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn()
+    };
+  }) as unknown as typeof window.matchMedia;
+};
+
+const resetPage = async () => {
+  document.body.innerHTML = '';
+  // Let a back the last test queued land before the next test pushes its own entry.
+  await flush();
+  window.history.replaceState(null, '');
+  html().removeAttribute('style');
+  document.body.removeAttribute('style');
+  html().lang = '';
+  vi.restoreAllMocks();
+  delete (window as Partial<Window>).matchMedia;
+  await flush();
+};
+
+describe('the full-screen overlay (touch at any width, or a narrow window)', () => {
   beforeAll(async () => {
     await import('./register');
   });
 
-  afterEach(async () => {
-    document.body.innerHTML = '';
-    // Let a back the last test queued land before the next test pushes its own entry.
-    await flush();
-    window.history.replaceState(null, '');
-    html().removeAttribute('style');
-    document.body.removeAttribute('style');
-    html().lang = '';
-    vi.restoreAllMocks();
-    await flush();
-  });
+  beforeEach(() => setDevice({ width: 390, coarse: true }));
+
+  afterEach(resetPage);
 
   it('opens a dialog with a close control, a title and the booking iframe, and moves focus to close', async () => {
     html().lang = 'cs';
@@ -143,7 +166,7 @@ describe('the booking overlay', () => {
     expect(window.history.state).toEqual({ idx: 3, key: 'host' });
   });
 
-  it('closes on Escape and on the backdrop', async () => {
+  it('closes on Escape (a hardware keyboard on a tablet)', async () => {
     const element = await mountButton();
 
     element.open();
@@ -152,13 +175,22 @@ describe('the booking overlay', () => {
     await flush();
     expect(overlays()).toHaveLength(0);
     expect(isLocked()).toBe(false);
+  });
 
-    element.open();
+  it.each([
+    { name: 'an iPad in landscape', width: 1180, coarse: true },
+    { name: 'a touch laptop', width: 1440, coarse: true },
+    { name: 'a narrow mouse window', width: 800, coarse: false }
+  ])('opens the full-screen overlay, never the modal, on $name', async ({ width, coarse }) => {
+    setDevice({ width, coarse });
+    const element = await mountButton();
+
+    trigger(element)?.click();
     await flush();
-    document.querySelector<HTMLElement>('[data-reservine-overlay-backdrop]')?.click();
-    await flush();
-    expect(overlays()).toHaveLength(0);
-    expect(isLocked()).toBe(false);
+
+    expect(overlays()).toHaveLength(1);
+    expect(document.querySelector('[data-reservine-modal-content]')).toBeNull();
+    expect(isLocked()).toBe(true);
   });
 
   it('traps focus: focus that leaves the overlay comes back to the close control', async () => {
@@ -269,5 +301,193 @@ describe('the booking overlay', () => {
     expect(overlays()).toHaveLength(0);
     expect(isLocked()).toBe(false);
     expect(changes).toEqual([true, false]);
+  });
+});
+
+describe('the classic modal (a desktop with a mouse)', () => {
+  const modals = () => document.querySelectorAll<HTMLElement>('[data-reservine-modal-content]');
+  const modalCloses = () => document.querySelectorAll<HTMLButtonElement>('[data-reservine-modal-close]');
+
+  beforeAll(async () => {
+    await import('./register');
+  });
+
+  beforeEach(() => setDevice({ width: 1280, coarse: false }));
+
+  afterEach(resetPage);
+
+  it('opens the SDK 1.5 modal: its dialog, close control and iframe, no overlay and no page-wide lock', async () => {
+    const element = await mountButton({ text: 'Rezervovat' });
+    const changes = openChanges(element);
+
+    trigger(element)?.click();
+    await flush();
+
+    const dialog = modals()[0];
+    expect(modals()).toHaveLength(1);
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(dialog.getAttribute('aria-label')).toBe('Reservine booking');
+    expect(dialog.className).toBe('r-modal-content');
+    expect(document.querySelector('.r-modal-overlay')).not.toBeNull();
+    expect(modalCloses()[0].getAttribute('aria-label')).toBe('Close modal');
+    expect(document.activeElement).toBe(modalCloses()[0]);
+    const iframe = dialog.querySelector<HTMLIFrameElement>('.r-modal-slot-content iframe[title="Reservine"]');
+    expect(iframe?.getAttribute('src')).toMatch(/^https:\/\/mytimegym\.reservine\.me\//);
+    expect(iframe?.allow).toBe('payment');
+    // Outside every shadow root, in the modal's own portal.
+    expect(dialog.parentElement?.hasAttribute('data-reservine-modal-portal')).toBe(true);
+    expect(overlays()).toHaveLength(0);
+    // The modal's own body lock, as before: no <html> lock, no gutter.
+    expect(document.body.style.overflow).toBe('hidden');
+    expect(isLocked()).toBe(false);
+    expect(overlayEntry()).toBeTruthy();
+    expect(element.opened).toBe(true);
+    expect(changes).toEqual([true]);
+  });
+
+  it.each([
+    ['its close control', () => modalCloses()[0]?.click()],
+    ['a click on the dimmed page', () => document.querySelector<HTMLElement>('.r-modal-overlay')?.click()],
+    ['Escape', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))]
+  ])('closes on %s: removes the iframe, hands the scroll back and takes its history entry off', async (_, act) => {
+    const element = await mountButton();
+    const changes = openChanges(element);
+    trigger(element)?.click();
+    await flush();
+    const back = vi.spyOn(window.history, 'back');
+
+    const popped = nextPopState();
+    act();
+    await flush();
+
+    expect(modals()).toHaveLength(0);
+    expect(document.querySelector('.r-modal-overlay')).toBeNull();
+    expect(document.querySelector('iframe[title="Reservine"]')).toBeNull();
+    expect(document.body.style.overflow).toBe('');
+    expect(element.opened).toBe(false);
+    expect(changes).toEqual([true, false]);
+    expect(back).toHaveBeenCalledTimes(1);
+    await popped;
+    await flush();
+    expect(overlayEntry()).toBeUndefined();
+    expect(changes).toEqual([true, false]);
+  });
+
+  it('closes on browser back without traversing history a second time', async () => {
+    const element = await mountButton();
+    trigger(element)?.click();
+    await flush();
+    const back = vi.spyOn(window.history, 'back');
+
+    const popped = nextPopState();
+    window.history.go(-1);
+    await popped;
+    await flush();
+
+    expect(modals()).toHaveLength(0);
+    expect(document.body.style.overflow).toBe('');
+    expect(element.opened).toBe(false);
+    expect(back).not.toHaveBeenCalled();
+  });
+
+  it('closes only when its own frame posts reservine-close', async () => {
+    const element = await mountButton();
+    element.open();
+    await flush();
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Reservine"]');
+    const origin = new URL(frame?.src ?? '').origin;
+
+    window.dispatchEvent(new MessageEvent('message', { origin, source: null, data: { type: 'reservine-close' } }));
+    await flush();
+    expect(element.opened).toBe(true);
+
+    window.dispatchEvent(
+      new MessageEvent('message', { origin, source: frame?.contentWindow ?? null, data: { type: 'reservine-close' } })
+    );
+    await flush();
+    expect(element.opened).toBe(false);
+    expect(modals()).toHaveLength(0);
+  });
+
+  it('reopens with a fresh iframe each time and follows the opened property', async () => {
+    const element = await mountButton();
+    element.opened = true;
+    await flush();
+    const first = document.querySelector('iframe[title="Reservine"]');
+    element.opened = false;
+    await flush();
+    expect(modals()).toHaveLength(0);
+
+    element.opened = true;
+    await flush();
+    expect(document.querySelectorAll('iframe[title="Reservine"]')).toHaveLength(1);
+    expect(document.querySelector('iframe[title="Reservine"]')).not.toBe(first);
+  });
+
+  it('lets several open modals answer Escape and hold focus only on the topmost, and keeps the body locked until the last closes', async () => {
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    const [first, second, third] = [await mountButton(), await mountButton(), await mountButton()];
+    first.open();
+    await flush();
+    second.open();
+    await flush();
+    third.open();
+    await flush();
+    expect(modals()).toHaveLength(3);
+
+    const closes = modalCloses();
+    expect(document.activeElement).toBe(closes[2]);
+    outside.focus();
+    expect(document.activeElement).toBe(closes[2]);
+    closes[0].focus();
+    expect(document.activeElement).toBe(closes[2]);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await flush();
+    expect([first.opened, second.opened, third.opened]).toEqual([true, true, false]);
+
+    first.close();
+    await flush();
+    expect(document.body.style.overflow).toBe('hidden');
+    second.close();
+    await flush();
+    expect(modals()).toHaveLength(0);
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  it('lets three buttons on one page open and close in turn', async () => {
+    const buttons = [await mountButton(), await mountButton(), await mountButton()];
+
+    for (const element of buttons) {
+      trigger(element)?.click();
+      await flush();
+      expect(modals()).toHaveLength(1);
+      expect(document.body.style.overflow).toBe('hidden');
+
+      const popped = nextPopState();
+      modalCloses()[0]?.click();
+      await popped;
+      await flush();
+      expect(modals()).toHaveLength(0);
+      expect(document.body.style.overflow).toBe('');
+    }
+  });
+
+  it('cleans up when the element is removed while open, without traversing history', async () => {
+    const element = await mountButton();
+    element.open();
+    await flush();
+    const back = vi.spyOn(window.history, 'back');
+
+    element.remove();
+    await flush();
+
+    expect(modals()).toHaveLength(0);
+    expect(document.querySelector('[data-reservine-modal-portal]')).toBeNull();
+    expect(document.body.style.overflow).toBe('');
+    expect(back).not.toHaveBeenCalled();
+    expect(overlayEntry()).toBeUndefined();
   });
 });

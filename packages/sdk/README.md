@@ -70,11 +70,13 @@ The compatible `v1` channel automatically receives non-breaking releases. Exact 
 
 `window.ReservineSDK.version` reports the release the page is running (for example `1.1.1`).
 
-## The booking overlay
+## The booking modal and overlay
 
-Since SDK 1.6.0 the booking and the membership checkout open in one overlay instead of a drawer: the whole screen on phones (safe-area aware), a centred panel over a dimmed backdrop from 768px. A slim header carries a labelled close control and the title (the venue for memberships). It slides up and fades in, and plays a quicker exit before it unmounts; under `prefers-reduced-motion` it only fades.
+On a desktop with a mouse (at least 1024px wide, no coarse pointer) the booking and the membership checkout open in the same centred modal as before 1.6.0, unchanged.
 
-It closes on the close control, Escape, the backdrop, the embedded app's own Close, and the browser or OS back (Android back, iOS swipe-back): opening pushes one history entry with the same URL and the host's own `history.state`, and every other close takes that entry back off. Back first steps through the booking's own pages, then closes. Focus moves into the overlay, stays there, and returns to the control that opened it. The page scroll is locked with `overflow: hidden` on `<html>` and `<body>`, shared by every element on the page and always handed back with the host's own inline styles, including when an element is removed while open.
+Since SDK 1.6.0 every touch device (phones, tablets, touch laptops) and every narrower window gets a full-screen overlay instead of the drawer: the whole screen at any width, safe-area aware. A slim header carries a labelled close control and the title (the venue for memberships). It slides up and fades in, and plays a quicker exit before it unmounts; under `prefers-reduced-motion` it only fades. The form is chosen when the booking opens.
+
+Both close on their close control, Escape, the embedded app's own Close, and the browser or OS back (Android back, iOS swipe-back): opening pushes one history entry with the same URL and the host's own `history.state`, and every other close takes that entry back off. Back first steps through the booking's own pages, then closes. The modal also closes on a click on the dimmed page. With several elements open, only the topmost answers Escape and holds focus. In the overlay, focus moves in, stays there, and returns to the control that opened it; the page scroll is locked with `overflow: hidden` on `<html>` and `<body>`, shared by every element on the page and always handed back with the host's own inline styles, including when an element is removed while open.
 
 ## Memberships widget
 
@@ -98,7 +100,7 @@ Configuration, shared by every adapter:
 
 Every adapter emits `openChange` (checkout opened/closed) and `purchased` with `{ orderId, planId }`; the plain element dispatches the same as the DOM events `reservine-open-change` and `reservine-membership-purchased`. For fine-grained styling set `--reservine-*` custom properties on the element; they win over both the tenant palette and the props.
 
-Since SDK 1.5.0 the checkout can close itself: after a purchase its own Close button asks the host and the overlay closes, firing the same open-change event. Nothing to configure.
+Since SDK 1.5.0 the checkout can close itself: after a purchase its own Close button asks the host and the modal or overlay closes, firing the same open-change event. Nothing to configure.
 
 Day-based plans (a 14-day pass) show their period in days since SDK 1.2.0: "Valid for 14 days", and a day subscription prices and counts uses per period ("/ 14 days", "8 uses every 14 days"). Earlier SDKs omit the validity row for day plans and still price a day subscription per month.
 

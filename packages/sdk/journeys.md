@@ -1,6 +1,6 @@
 # Reservine SDK journeys · /e2e · base main..feat/reservine-sdk
 
-The playground embeds real cross-origin Reservine tenant pages. Host-side tests verify element registration, user-visible overlay state, event state, and iframe URLs. Booking application internals remain the responsibility of the Reservine application suite, so these journeys are client-only rather than backend-verified.
+The playground embeds real cross-origin Reservine tenant pages. Host-side tests verify element registration, user-visible modal/overlay state, event state, and iframe URLs. Booking application internals remain the responsibility of the Reservine application suite, so these journeys are client-only rather than backend-verified.
 
 ## Plain HTML custom element · stack: web · roles: [visitor]
 
@@ -16,15 +16,28 @@ verification: controlled desktop iframe regression passed 5/5 repetitions agains
 backend-silent: cross-origin booking application has no host-side verification hook
 verified: client-only · spec: `e2e/reservine-sdk.spec.ts`
 
-## Desktop panel and controlled API · stack: web · roles: [visitor]
+## Desktop modal and controlled API · stack: web · roles: [visitor]
 
-entry: `/` at desktop viewport
+entry: `/` at desktop viewport with a mouse (fine pointer)
 
-1. activate “Open programmatically” → the centred panel becomes visible and output reads `open`
-2. inspect it → dialog semantics, a focused close control, and the booking iframe are present
-3. close programmatically → the panel disappears and output reads `closed`
+1. activate “Open programmatically” → the classic modal (unchanged since 1.5) becomes visible and output reads `open`
+2. inspect it → dialog semantics, a focused close control, and the booking iframe are present; no full-screen overlay
+3. close programmatically → the modal disappears and output reads `closed`
 4. reopen and press Escape → it closes and focus returns to the initiating control
-5. reopen and click the backdrop → it closes
+5. reopen and click the dimmed page → it closes
+6. reopen and go back → it closes, the URL is unchanged and the modal's history entry is gone
+7. three buttons on the page → each opens and closes the modal in turn, and the page scroll is handed back
+
+testid-gaps: none
+backend-silent: cross-origin booking application has no host-side verification hook
+verified: client-only · spec: `e2e/reservine-sdk.spec.ts`
+
+## Touch tablet overlay · stack: web · roles: [visitor]
+
+entry: `/` at 1180×820 with touch (coarse pointer)
+
+1. tap the wrapped custom trigger → the full-screen overlay fills the viewport, not the modal
+2. tap close → it disappears and output reads `closed`
 
 testid-gaps: none
 backend-silent: cross-origin booking application has no host-side verification hook

@@ -1,11 +1,13 @@
 /**
- * The booking overlay's document-level styles (it is portaled to `<body>`, outside every
- * shadow root). Host stylesheets style bare `button`, `div` and `iframe` freely, so every
- * property the layout depends on is `!important`.
+ * The booking surfaces' document-level styles (both are portaled to `<body>`, outside every
+ * shadow root).
  *
- * Phones: the whole screen, a slim header (close + title) over the iframe; slides up and
- * fades in, drops and fades out quicker. From 768px: a centred panel over a dimmed
- * backdrop; scales and fades. `prefers-reduced-motion`: a fade only.
+ * The full-screen overlay (touch devices and narrow windows): the whole screen at every
+ * width, a slim header (close + title) over the iframe; slides up and fades in, drops and
+ * fades out quicker; `prefers-reduced-motion`: a fade only. Host stylesheets style bare
+ * `button`, `div` and `iframe` freely, so every property its layout depends on is `!important`.
+ *
+ * The classic modal (a desktop with a mouse): the `r-modal-*` rules, unchanged since SDK 1.5.
  */
 export const reservineButtonStyles = `
   .r-ov {
@@ -21,10 +23,6 @@ export const reservineButtonStyles = `
 
   .r-ov[data-state="closing"] {
     pointer-events: none !important;
-  }
-
-  .r-ov-backdrop {
-    display: none !important;
   }
 
   .r-ov-panel {
@@ -146,57 +144,6 @@ export const reservineButtonStyles = `
     to { opacity: 0; transform: translate3d(0, 6%, 0); }
   }
 
-  @media (min-width: 768px) {
-    .r-ov-backdrop {
-      display: block !important;
-      position: fixed !important;
-      inset: 0 !important;
-      background: rgba(0, 0, 0, 0.55) !important;
-    }
-
-    .r-ov-panel {
-      inset: 0 !important;
-      width: min(75em, calc(100vw - 4em)) !important;
-      height: min(56.25em, calc(100vh - 4em)) !important;
-      height: min(56.25em, calc(100dvh - 4em)) !important;
-      margin: auto !important;
-      padding: 0 !important;
-      border: 1px solid #1e293b !important;
-      border-radius: 0.75em !important;
-      box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.6) !important;
-    }
-
-    .r-ov-header {
-      padding: 0 0.5em !important;
-    }
-
-    .r-ov[data-state="open"] .r-ov-backdrop {
-      animation: r-ov-fade-in 240ms ease-out both;
-    }
-
-    .r-ov[data-state="closing"] .r-ov-backdrop {
-      animation: r-ov-fade-out 180ms ease-in both;
-    }
-
-    .r-ov[data-state="open"] .r-ov-panel {
-      animation: r-ov-panel-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    }
-
-    .r-ov[data-state="closing"] .r-ov-panel {
-      animation: r-ov-panel-out 180ms cubic-bezier(0.4, 0, 1, 1) both;
-    }
-  }
-
-  @keyframes r-ov-panel-in {
-    from { opacity: 0; transform: scale(0.96); }
-    to { opacity: 1; transform: none; }
-  }
-
-  @keyframes r-ov-panel-out {
-    from { opacity: 1; transform: none; }
-    to { opacity: 0; transform: scale(0.98); }
-  }
-
   @keyframes r-ov-fade-in {
     from { opacity: 0; }
     to { opacity: 1; }
@@ -208,14 +155,101 @@ export const reservineButtonStyles = `
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .r-ov[data-state="open"] .r-ov-panel,
-    .r-ov[data-state="open"] .r-ov-backdrop {
+    .r-ov[data-state="open"] .r-ov-panel {
       animation: r-ov-fade-in 160ms ease-out both !important;
     }
 
-    .r-ov[data-state="closing"] .r-ov-panel,
-    .r-ov[data-state="closing"] .r-ov-backdrop {
+    .r-ov[data-state="closing"] .r-ov-panel {
       animation: r-ov-fade-out 120ms ease-in both !important;
+    }
+  }
+
+  .r-modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 999999998;
+    background-color: rgba(0, 0, 0, 0.5);
+    animation: r-modal-fade-in 0.2s ease-out;
+  }
+
+  .r-modal-content {
+    font-size: var(--reservine-font-size);
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 999999999;
+    max-width: 75em;
+    width: calc(100vw - 2em);
+    height: calc(100vh - 4em);
+    max-height: 56.25em;
+    animation: r-modal-slide-in 0.3s ease-out;
+  }
+
+  @media (min-width: 1024px) {
+    .r-modal-content {
+      width: 90vw;
+      height: 90vh;
+    }
+  }
+
+  .r-modal-close {
+    position: absolute !important;
+    top: -3em !important;
+    left: 0 !important;
+    cursor: pointer !important;
+    width: 2em !important;
+    height: 2em !important;
+    background-color: rgba(0, 0, 0, 0.5) !important;
+    border-radius: 50% !important;
+    border: none !important;
+    padding: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    color: #fff !important;
+    outline: none !important;
+    z-index: 10 !important;
+    transition: background-color 0.2s ease-in-out !important;
+  }
+
+  .r-modal-close:hover {
+    background-color: rgba(0, 0, 0, 0.7) !important;
+  }
+
+  .r-modal-slot-content {
+    width: 100% !important;
+    height: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-radius: 0.625em !important;
+    border: 0.0625em solid #1e293b !important;
+    background-color: #121417 !important;
+    overflow: hidden !important;
+    overscroll-behavior: contain !important;
+    outline: none !important;
+  }
+
+  @keyframes r-modal-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes r-modal-slide-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, -48%);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, -50%);
     }
   }
 `;
