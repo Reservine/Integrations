@@ -307,7 +307,7 @@
     emit(RESERVINE_OPEN_CHANGE_EVENT, { open: isOpen });
     if (isOpen) return;
     // The checkout frame held focus and is gone: hand it back to what opened the checkout, after
-    // the overlay's own restore.
+    // the modal's or the overlay's own restore.
     const target = opener;
     opener = null;
     if (target) setTimeout(() => target.isConnected && target.focus(), 0);
@@ -333,8 +333,7 @@
     emit(RESERVINE_MEMBERSHIP_PURCHASED_EVENT, detail);
 
     if (successUrl) {
-      // The page navigates next: close without a history step that could race the navigation.
-      shell?.close({ navigatingAway: true });
+      close();
       navigateTopWindow(successUrl);
     }
   };

@@ -6,7 +6,7 @@ import type { ReservineMembershipsData } from '../src/contract';
 
 const expectedTenantOrigin = 'https://mytimegym.reservine.me';
 
-/** The page's place in its own history (Chromium's Navigation API): the booking's entry is one above the host's. */
+/** The page's place in its own history (Chromium's Navigation API); the booking never moves it. */
 const historyIndex = (page: import('@playwright/test').Page) =>
   page.evaluate(() => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index);
 
@@ -61,7 +61,7 @@ test.describe('Reservine SDK playground', () => {
       .toBe(expectedTenantOrigin);
   });
 
-  test('supports controlled desktop modal open, close, Escape, the dimmed page, back, events, and focus restoration', async (
+  test('supports controlled desktop modal open, close, Escape, the dimmed page, events, and focus restoration', async (
     { page },
     testInfo
   ) => {
@@ -69,6 +69,7 @@ test.describe('Reservine SDK playground', () => {
 
     const url = page.url();
     const hostIndex = await historyIndex(page);
+    const hostLength = await page.evaluate(() => history.length);
     const openControl = page.getByTestId('open-controlled');
     const wrappedButton = page.getByTestId('wrapped-button');
     const state = page.getByTestId('open-state');
@@ -98,14 +99,10 @@ test.describe('Reservine SDK playground', () => {
     await expect(dialog).toBeHidden();
     await expect(state).toHaveText('closed');
 
-    // Back closes it and stays on the page.
-    await openControl.click();
-    await expect(dialog).toBeVisible();
-    await page.evaluate(() => history.back());
-    await expect(dialog).toBeHidden();
-    await expect(state).toHaveText('closed');
+    // As in 1.5, the modal never touches the host page's history.
     expect(page.url()).toBe(url);
-    await expect.poll(() => historyIndex(page)).toBe(hostIndex);
+    expect(await historyIndex(page)).toBe(hostIndex);
+    expect(await page.evaluate(() => history.length)).toBe(hostLength);
   });
 
   test('reliably attaches the booking iframe for controlled desktop open', async ({ page }, testInfo) => {
@@ -211,84 +208,51 @@ test.describe('Reservine SDK playground', () => {
     await expect(state).toHaveText('closed');
   });
 
-  test('closes on back without leaving the page, and keeps the history clean after the close control', async (
+  test('leaves the host history untouched: opening, the close control and Escape add or take off no entry', async (
     { page },
     testInfo
   ) => {
     test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
+    await page.evaluate(() => history.replaceState({ idx: 3, key: 'host' }, ''));
     const url = page.url();
-    const hostState = await page.evaluate(() => history.state as unknown);
     const hostIndex = await historyIndex(page);
+    const hostLength = await page.evaluate(() => history.length);
     const trigger = page.getByTestId('wrapped-trigger');
     const dialog = page.getByRole('dialog', { name: 'Booking' });
-    const state = page.getByTestId('open-state');
+    const expectHistoryUntouched = async () => {
+      expect(page.url()).toBe(url);
+      expect(await historyIndex(page)).toBe(hostIndex);
+      expect(await page.evaluate(() => history.length)).toBe(hostLength);
+      expect(await page.evaluate(() => history.state as unknown)).toEqual({ idx: 3, key: 'host' });
+    };
 
-    await trigger.click();
+    await trigger.tap();
     await expect(dialog).toBeVisible();
-    await page.evaluate(() => history.back());
+    await expectHistoryUntouched();
+    await dialog.getByRole('button', { name: 'Close and return to the page' }).tap();
     await expect(dialog).toBeHidden();
-    await expect(state).toHaveText('closed');
-    expect(page.url()).toBe(url);
+    await expectHistoryUntouched();
 
-    await trigger.click();
+    await trigger.tap();
     await expect(dialog).toBeVisible();
-    // The booking's entry carries the host's own state, as the host wrote it.
-    expect(await historyIndex(page)).toBe(hostIndex + 1);
-    expect(await page.evaluate(() => history.state as unknown)).toEqual(hostState);
-    await dialog.getByRole('button', { name: 'Close and return to the page' }).click();
+    await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
-    // The close control took the overlay's own history entry back off.
-    await expect.poll(() => historyIndex(page)).toBe(hostIndex);
-    expect(page.url()).toBe(url);
+    await expectHistoryUntouched();
   });
 
-  // `page.goBack()` is the browser's own traversal (DevTools history navigation), not a script on
-  // the page. It steps to the previous entry directly, so Chrome's Back-button rule that skips
-  // entries pushed without a user gesture, Android's back key and iOS edge-swipe are not modelled.
-  test('closes on the browser\'s own Back without leaving the page, opened by a tap', async ({ page }, testInfo) => {
+  // Since the owner's decision of 2026-12-07 back is not a close route: it leaves the gym's page,
+  // as it did with the 1.5 drawer. (`page.goBack()` is the browser's own traversal.)
+  test('lets the browser\'s own Back leave the page with the booking open, as in 1.5', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
-    const dialog = page.getByRole('dialog', { name: 'Booking' });
-    const state = page.getByTestId('open-state');
-
+    const previous = page.url();
+    await page.goto('/?gym-page');
     await page.getByTestId('wrapped-trigger').tap();
-    await expect(dialog).toBeVisible();
-    const url = page.url();
-    await page.goBack();
-    await expect(dialog).toBeHidden();
-    await expect(state).toHaveText('closed');
-    expect(page.url()).toBe(url);
-  });
+    await expect(page.getByRole('dialog', { name: 'Booking' })).toBeVisible();
 
-  test('closes on the browser\'s own Back without leaving the page, opened by the host as the page loads', async (
-    { page },
-    testInfo
-  ) => {
-    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
-
-    // The host opens it from a script as the page loads (an adapter's `open` prop), never from a
-    // tap. Whether the page counts as activated is not asserted: `page.goBack()` does not apply
-    // Chrome's skip of entries pushed without a gesture (above), and the harness itself can mark
-    // a fresh page activated, which made that precondition flaky.
-    await page.addInitScript(() => {
-      const openWhenReady = () => {
-        const element = document.querySelector('[data-testid="wrapped-button"]') as
-          | (HTMLElement & { open(): void })
-          | null;
-        // The element renders its trigger once its component is up; open() before that is lost.
-        if (!element?.shadowRoot?.querySelector('button')) return void setTimeout(openWhenReady, 20);
-        element.open();
-      };
-      void customElements.whenDefined('reservine-button').then(openWhenReady);
-    });
-    await page.goto('/?opened-by-host');
-    const dialog = page.getByRole('dialog', { name: 'Booking' });
-    await expect(dialog).toBeVisible();
-    const url = page.url();
     await page.goBack();
-    await expect(dialog).toBeHidden();
-    expect(page.url()).toBe(url);
+    await expect.poll(() => page.url()).toBe(previous);
   });
 
   test('hands back the host\'s own inline overflow and gutter declarations with their !important', async ({ page }, testInfo) => {

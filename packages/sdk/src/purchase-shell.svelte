@@ -1,12 +1,9 @@
 <script context="module" lang="ts">
-  import type { OverlayHistoryEntry as HistoryEntry } from './overlay/overlay-history';
-
   /**
    * The ONE booking open on this page. A page has one booking at a time: opening another
-   * closes this one and takes over its history entry, so back still reaches the host's page in
-   * one step, and only one window ever answers Escape and holds focus.
+   * closes this one first, so only one window ever answers Escape and holds focus.
    */
-  let activeBooking: { id: symbol; handOver: () => HistoryEntry | null } | null = null;
+  let activeBooking: { id: symbol; handOver: () => void } | null = null;
 </script>
 
 <script lang="ts">
@@ -21,8 +18,9 @@
    *   overlay with one header (close control + title). No drawer, no drag: the iframe
    *   swallows every touch, so nothing but the header could ever move a sheet.
    *
-   * Both share the open/close lifecycle here: the history entry that lets back close it, one
-   * booking per page (opening another closes this one), and the embedded app's Close.
+   * Both share the open/close lifecycle here: one booking per page (opening another closes
+   * this one) and the embedded app's Close. Neither touches the host page's history: the
+   * browser's or the OS's back leaves the page, as it did in SDK 1.5.
    * The overlay also owns its enter and exit motion (the exit plays before it unmounts), focus
    * in and back, and the counted page scroll lock. The typed iframe-message gate, the
    * zoom-adjusted font size and the document-level styles live here too. Elements decide WHAT
@@ -32,7 +30,6 @@
 
   import * as Modal from './components/modal';
   import { overlayCopy } from './overlay/overlay-copy';
-  import { pushOverlayEntry, type OverlayHistoryEntry } from './overlay/overlay-history';
   import { lockPageScroll } from './overlay/scroll-lock';
   import { reservineButtonStyles } from './reservine-button.constants';
   import { getAdjustedFontSize } from './utils/reservine-integration.utils';
@@ -70,7 +67,6 @@
   /** What had focus when the overlay opened; focus goes back there on close. */
   let opener: HTMLElement | null = null;
   let releaseScroll: (() => void) | null = null;
-  let historyEntry: OverlayHistoryEntry | null = null;
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
   /** Counts exits and opens: an exit's late animation end unmounts only if nothing came after it. */
   let exitRun = 0;
@@ -83,13 +79,8 @@
   const leaveActive = (): void => {
     if (activeBooking?.id === bookingId) activeBooking = null;
   };
-  /** Another booking opens: close this one and give it the history entry, which it keeps using. */
-  const handOver = (): OverlayHistoryEntry | null => {
-    const entry = historyEntry;
-    historyEntry = null;
-    hide({ leaveHistory: false });
-    return entry;
-  };
+  /** Another booking opens: close this one. */
+  const handOver = (): void => hide();
 
   const titleId = `reservine-overlay-title-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -110,12 +101,8 @@
     show();
   }
 
-  /**
-   * `navigatingAway` closes without traversing history: the caller navigates the page next,
-   * and a pending back would race (and can cancel) that navigation.
-   */
-  export function close(options: { navigatingAway?: boolean } = {}): void {
-    hide({ navigate: !options.navigatingAway });
+  export function close(): void {
+    hide();
   }
 
   export function currentOrigin(): string {
@@ -150,9 +137,9 @@
     if (phase === 'open' || destroyed || typeof document === 'undefined') return;
     clearTimeout(exitTimer);
     exitRun += 1;
-    // One booking per page: the one open now closes and hands over its history entry. First,
-    // so its focus is back on the page before this one notes where focus goes on close.
-    const inheritedEntry = activeBooking && activeBooking.id !== bookingId ? activeBooking.handOver() : null;
+    // One booking per page: the one open now closes first, so its focus is back on the page
+    // before this one notes where focus goes on close.
+    if (activeBooking && activeBooking.id !== bookingId) activeBooking.handOver();
     // An overlay still playing its exit reopens as itself.
     if (phase === 'closed') detectDevice();
 
@@ -165,7 +152,6 @@
       opener = focusedElement() ?? triggerButton ?? null;
       releaseScroll ??= lockPageScroll();
     }
-    historyEntry = inheritedEntry ?? pushOverlayEntry();
     activeBooking = { id: bookingId, handOver };
     phase = 'open';
 
@@ -179,17 +165,13 @@
 
   /**
    * Every close goes through here: the control, Escape, the modal's dimmed page (the
-   * full-screen overlay has no backdrop: it covers the whole page), back, the embedded app's
+   * full-screen overlay has no backdrop: it covers the whole page), the embedded app's
    * `reservine-close`, the element's `close()` and `opened = false`. The page is handed back
    * at once (scroll, focus, taps); the overlay goes inert and only its exit motion outlives this call.
    */
-  function hide({ navigate = true, leaveHistory = true }: { navigate?: boolean; leaveHistory?: boolean } = {}): void {
+  function hide(): void {
     if (phase !== 'open') return;
     leaveActive();
-    const entry = historyEntry;
-    historyEntry = null;
-    // Back already left the entry, or the next booking keeps it.
-    if (leaveHistory) entry?.leave({ navigate });
 
     if (useModal) {
       // The modal closes at once (no exit motion); its content hands back focus and the scroll.
@@ -373,13 +355,6 @@
 
   // --- page listeners -------------------------------------------------------------
 
-  /** Back (browser, Android, iOS swipe) left the overlay's entry: close without touching history again. */
-  const handlePopState = () => {
-    if (phase !== 'open' || !historyEntry || historyEntry.isCurrent()) return;
-    historyEntry = null;
-    hide({ leaveHistory: false });
-  };
-
   // The modal answers Escape and traps focus itself; these two are the overlay's.
   const handleKeydown = (event: KeyboardEvent) => {
     if (phase === 'open' && !useModal && event.key === 'Escape') {
@@ -415,7 +390,6 @@
     injectMainStyles();
     detectDevice();
     window.addEventListener('message', handleMessage);
-    window.addEventListener('popstate', handlePopState);
     window.addEventListener('keydown', handleKeydown);
     window.addEventListener('resize', handleResize);
     document.addEventListener('focusin', handleFocusIn);
@@ -423,22 +397,18 @@
     return () => {
       window.removeEventListener('message', handleMessage);
       window.removeEventListener('resize', handleResize);
-      window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('keydown', handleKeydown);
       document.removeEventListener('focusin', handleFocusIn);
     };
   });
 
-  // Removed while open (a host route change, an SPA re-render): hand everything back, and
-  // never traverse history, which the host's router may be moving right now.
+  // Removed while open (a host route change, an SPA re-render): hand everything back.
   onDestroy(() => {
     destroyed = true;
     leaveActive();
     clearTimeout(exitTimer);
     releaseScroll?.();
     releaseScroll = null;
-    historyEntry?.leave({ navigate: false });
-    historyEntry = null;
     removeModalIframe();
   });
 

@@ -7,8 +7,24 @@ const flush = async () => {
   for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-const nextPopState = () =>
-  new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+/**
+ * Watches the host page's history: the booking never adds, replaces or traverses an entry, so
+ * the browser's or the OS's back leaves the page, as in SDK 1.5.
+ */
+const watchHistory = () => {
+  const length = window.history.length;
+  const state: unknown = window.history.state;
+  const calls = (['pushState', 'replaceState', 'back', 'forward', 'go'] as const).map((method) =>
+    vi.spyOn(window.history, method)
+  );
+  return {
+    expectUntouched() {
+      expect(window.history.length).toBe(length);
+      expect(window.history.state).toEqual(state);
+      for (const call of calls) expect(call).not.toHaveBeenCalled();
+    }
+  };
+};
 
 const mountButton = async (attributes: Record<string, string> = {}) => {
   const element = document.createElement('reservine-button') as ReservineButtonElement;
@@ -75,8 +91,8 @@ const setDevice = ({ width, coarse, anyCoarse = coarse }: { width: number; coars
 
 const resetPage = async () => {
   document.body.innerHTML = '';
-  // Let a back the last test queued land before the next test pushes its own entry.
   await flush();
+  vi.restoreAllMocks();
   window.history.replaceState(null, '');
   html().removeAttribute('style');
   document.body.removeAttribute('style');
@@ -119,12 +135,10 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect(overlays()[0].parentElement).toBe(document.body);
   });
 
-  it('closes on ✕: unmounts, releases the scroll lock, pops its history entry and returns focus', async () => {
+  it('closes on ✕: unmounts, releases the scroll lock and returns focus', async () => {
     html().style.overflow = 'scroll';
     const element = await mountButton();
     const changes = openChanges(element);
-    const lengthBefore = window.history.length;
-    const back = vi.spyOn(window.history, 'back');
 
     trigger(element)?.focus();
     trigger(element)?.click();
@@ -132,9 +146,7 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect(isLocked()).toBe(true);
     expect(html().style.overflow).toBe('hidden');
     expect(document.body.style.overflow).toBe('hidden');
-    expect(window.history.length).toBe(lengthBefore + 1);
 
-    const popped = nextPopState();
     closeControl()?.click();
     await flush();
 
@@ -146,50 +158,40 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect(element.opened).toBe(false);
     expect(changes).toEqual([true, false]);
     expect(element.shadowRoot?.activeElement).toBe(trigger(element));
-    expect(back).toHaveBeenCalledTimes(1);
-
-    await popped;
-    await flush();
-    // Back from its own entry fires popstate on a closed overlay: nothing else happens.
-    expect(changes).toEqual([true, false]);
   });
 
-  it('closes on browser / OS back without traversing history a second time', async () => {
+  it("never touches the host page's history: opening and every close leave its length and state as they were", async () => {
+    window.history.replaceState({ idx: 3, key: 'host' }, '');
     const element = await mountButton();
-    const changes = openChanges(element);
-    trigger(element)?.click();
-    await flush();
-    const back = vi.spyOn(window.history, 'back');
+    const history = watchHistory();
 
-    const popped = nextPopState();
-    window.history.go(-1);
-    await popped;
-    await flush();
+    for (const close of [
+      () => closeControl()?.click(),
+      () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })),
+      () => post({ type: 'reservine-close' }),
+      () => element.close()
+    ]) {
+      trigger(element)?.click();
+      await flush();
+      expect(element.opened).toBe(true);
+      close();
+      await flush();
+      expect(element.opened).toBe(false);
+    }
 
-    expect(overlays()).toHaveLength(0);
-    expect(isLocked()).toBe(false);
-    expect(element.opened).toBe(false);
-    expect(changes).toEqual([true, false]);
-    expect(back).not.toHaveBeenCalled();
+    history.expectUntouched();
   });
 
-  it.each([
-    ['a router object', { idx: 3, key: 'host' }],
-    ['an array', ['host', 3]],
-    ['a string', 'host'],
-    ['a Date', new Date(0)],
-    ['null', null]
-  ])('pushes its entry with the host state as the host wrote it (%s), and gives it back unchanged', async (_, hostState) => {
-    window.history.replaceState(hostState, '');
+  it('stays open on popstate: the page moving through its history is the host’s business', async () => {
     const element = await mountButton();
-    trigger(element)?.click();
+    element.open();
     await flush();
-    expect(window.history.state).toEqual(hostState);
 
-    const popped = nextPopState();
-    element.close();
-    await popped;
-    expect(window.history.state).toEqual(hostState);
+    window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    await flush();
+
+    expect(element.opened).toBe(true);
+    expect(overlays()).toHaveLength(1);
   });
 
   it('closes on Escape (a hardware keyboard on a tablet)', async () => {
@@ -259,9 +261,7 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
       expect(overlays()).toHaveLength(1);
       expect(isLocked()).toBe(true);
 
-      const popped = nextPopState();
       closeControl()?.click();
-      await popped;
       await flush();
       expect(overlays()).toHaveLength(0);
       expect(isLocked()).toBe(false);
@@ -269,10 +269,9 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     }
   });
 
-  it('keeps one booking open per page: opening another closes the open one and takes over its history entry', async () => {
+  it('keeps one booking open per page: opening another closes the open one', async () => {
     const [first, second, third] = [await mountButton(), await mountButton(), await mountButton()];
-    const push = vi.spyOn(window.history, 'pushState');
-    const back = vi.spyOn(window.history, 'back');
+    const history = watchHistory();
     first.open();
     await flush();
     second.open();
@@ -283,34 +282,27 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect([first.opened, second.opened, third.opened]).toEqual([false, false, true]);
     expect(overlays()).toHaveLength(1);
     expect(isLocked()).toBe(true);
-    // One entry for the one open booking: back from it lands on the host's page.
-    expect(push).toHaveBeenCalledTimes(1);
-    expect(back).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(closeControl());
 
-    const popped = nextPopState();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    await popped;
     await flush();
     expect(third.opened).toBe(false);
-    expect(back).toHaveBeenCalledTimes(1);
     expect(overlays()).toHaveLength(0);
     expect(isLocked()).toBe(false);
     expect(html().getAttribute('style')).toBeNull();
+    history.expectUntouched();
   });
 
-  it('cleans up when the element is removed while open, without traversing history', async () => {
+  it('cleans up when the element is removed while open', async () => {
     const element = await mountButton();
     element.open();
     await flush();
-    const back = vi.spyOn(window.history, 'back');
 
     element.remove();
     await flush();
 
     expect(overlays()).toHaveLength(0);
     expect(isLocked()).toBe(false);
-    expect(back).not.toHaveBeenCalled();
   });
 
   it('starts the booking fresh on every reopen, wherever the app last was and however it closed', async () => {
@@ -320,9 +312,7 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     const fresh = bookingFrame()?.getAttribute('src') ?? '';
     const origin = new URL(fresh).origin;
     const closeAndReopen = async (close: () => unknown = () => closeControl()?.click()) => {
-      const popped = nextPopState();
       close();
-      await popped;
       await flush();
       trigger(element)?.click();
       await flush();
@@ -506,14 +496,13 @@ describe('the classic modal (a desktop with a mouse)', () => {
     ['its close control', () => modalCloses()[0]?.click()],
     ['a click on the dimmed page', () => document.querySelector<HTMLElement>('.r-modal-overlay')?.click()],
     ['Escape', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))]
-  ])('closes on %s: removes the iframe, hands the scroll back and takes its history entry off', async (_, act) => {
+  ])('closes on %s: removes the iframe and hands the scroll back, with the host history untouched', async (_, act) => {
     const element = await mountButton();
     const changes = openChanges(element);
+    const history = watchHistory();
     trigger(element)?.click();
     await flush();
-    const back = vi.spyOn(window.history, 'back');
 
-    const popped = nextPopState();
     act();
     await flush();
 
@@ -523,27 +512,19 @@ describe('the classic modal (a desktop with a mouse)', () => {
     expect(document.body.style.overflow).toBe('');
     expect(element.opened).toBe(false);
     expect(changes).toEqual([true, false]);
-    expect(back).toHaveBeenCalledTimes(1);
-    await popped;
-    await flush();
-    expect(changes).toEqual([true, false]);
+    history.expectUntouched();
   });
 
-  it('closes on browser back without traversing history a second time', async () => {
+  it('stays open on popstate, as the 1.5 modal did', async () => {
     const element = await mountButton();
-    trigger(element)?.click();
-    await flush();
-    const back = vi.spyOn(window.history, 'back');
-
-    const popped = nextPopState();
-    window.history.go(-1);
-    await popped;
+    element.open();
     await flush();
 
-    expect(modals()).toHaveLength(0);
-    expect(document.body.style.overflow).toBe('');
-    expect(element.opened).toBe(false);
-    expect(back).not.toHaveBeenCalled();
+    window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    await flush();
+
+    expect(element.opened).toBe(true);
+    expect(modals()).toHaveLength(1);
   });
 
   it('closes only when its own frame posts reservine-close', async () => {
@@ -588,9 +569,7 @@ describe('the classic modal (a desktop with a mouse)', () => {
     const origin = new URL(fresh ?? '').origin;
 
     post({ type: 'reservine-navigation', route: `${origin}/branch/1/services` });
-    const popped = nextPopState();
     modalCloses()[0]?.click();
-    await popped;
     await flush();
     trigger(element)?.click();
     await flush();
@@ -601,7 +580,7 @@ describe('the classic modal (a desktop with a mouse)', () => {
   it('keeps one booking open per page: an overlay opened over the modal closes it, and the host body comes back once', async () => {
     document.body.style.setProperty('overflow', 'auto');
     const [modalButton, overlayButton] = [await mountButton(), await mountButton()];
-    const push = vi.spyOn(window.history, 'pushState');
+    const history = watchHistory();
     modalButton.open();
     await flush();
     expect(modals()).toHaveLength(1);
@@ -614,16 +593,14 @@ describe('the classic modal (a desktop with a mouse)', () => {
     expect(modals()).toHaveLength(0);
     expect(overlays()).toHaveLength(1);
     expect(document.body.style.getPropertyValue('overflow')).toBe('hidden');
-    expect(push).toHaveBeenCalledTimes(1);
 
-    const popped = nextPopState();
     overlayButton.close();
-    await popped;
     await flush();
     expect(overlays()).toHaveLength(0);
     expect(document.body.style.getPropertyValue('overflow')).toBe('auto');
     expect(isLocked()).toBe(false);
     expect(html().getAttribute('style')).toBeNull();
+    history.expectUntouched();
   });
 
   it('keeps one modal open per page: opening another closes the open one, and the new one holds Escape and focus', async () => {
@@ -658,20 +635,17 @@ describe('the classic modal (a desktop with a mouse)', () => {
       expect(modals()).toHaveLength(1);
       expect(document.body.style.overflow).toBe('hidden');
 
-      const popped = nextPopState();
       modalCloses()[0]?.click();
-      await popped;
       await flush();
       expect(modals()).toHaveLength(0);
       expect(document.body.style.overflow).toBe('');
     }
   });
 
-  it('cleans up when the element is removed while open, without traversing history', async () => {
+  it('cleans up when the element is removed while open', async () => {
     const element = await mountButton();
     element.open();
     await flush();
-    const back = vi.spyOn(window.history, 'back');
 
     element.remove();
     await flush();
@@ -679,6 +653,5 @@ describe('the classic modal (a desktop with a mouse)', () => {
     expect(modals()).toHaveLength(0);
     expect(document.querySelector('[data-reservine-modal-portal]')).toBeNull();
     expect(document.body.style.overflow).toBe('');
-    expect(back).not.toHaveBeenCalled();
   });
 });

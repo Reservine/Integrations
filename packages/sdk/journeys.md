@@ -25,7 +25,7 @@ entry: `/` at desktop viewport with a mouse (fine pointer)
 3. close programmatically → the modal disappears and output reads `closed`
 4. reopen and press Escape → it closes and focus returns to the initiating control
 5. reopen and click the dimmed page → it closes
-6. reopen and go back → it closes, the URL is unchanged and the modal's history entry is gone
+6. after every close → the URL, the history index and the history length are as before: the modal adds no entry
 7. three buttons on the page → each opens and closes the modal in turn, and the page scroll is handed back
 
 testid-gaps: none
@@ -50,8 +50,8 @@ entry: `/` with mobile viewport and coarse pointer
 1. activate the wrapped custom trigger → the overlay fills the viewport and output reads `open`
 2. inspect it → close control and expected booking iframe are present
 3. activate close → it disappears and output reads `closed`
-4. reopen and go back → it closes and the URL is unchanged; after the close control the overlay's history entry is gone
-5. open, then the browser's own Back (not a page script) → it closes on the page; the same when the host opened it as the page loaded, before any gesture
+4. open, close with the control, then with Escape → the URL, the history index, length and the host's state are as before: the overlay adds no entry
+5. open, then the browser's own Back → the browser leaves the page, as with the 1.5 drawer (back is not a close route)
 6. the host's inline `overflow-y: scroll !important` and gutter → handed back with their priority after the close
 7. the host's inline `overflow: var(--page-overflow) !important` on `<body>` → handed back whole after the close
 8. scroll the page, open, close → the scroll position and the host's `<html>`/`<body>` styles are as before
@@ -59,7 +59,7 @@ entry: `/` with mobile viewport and coarse pointer
 
 unit-tested only (jsdom): a reopen during the exit loads the newly asked-for booking; every reopen starts the booking fresh; a modal and an overlay open together share one scroll lock and hand the host body back once
 
-not automated: Android's hardware back, iOS Safari's edge-swipe, and Chrome's Back-button rule that skips history entries pushed without a user gesture (Playwright's Back steps to the previous entry directly)
+not automated: Android's hardware back and iOS Safari's edge-swipe (both leave the page, as any back does with no booking entry)
 
 testid-gaps: none
 backend-silent: cross-origin booking application has no host-side verification hook
