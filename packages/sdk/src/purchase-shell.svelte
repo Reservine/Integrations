@@ -3,7 +3,7 @@
    * The ONE booking open on this page. A page has one booking at a time: opening another
    * closes this one first, so only one window ever answers Escape and holds focus.
    */
-  let activeBooking: { id: symbol; handOver: () => void } | null = null;
+  let activeBooking: { id: symbol; handOver: () => HTMLElement | null } | null = null;
 </script>
 
 <script lang="ts">
@@ -64,7 +64,11 @@
   let frame: HTMLIFrameElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   let triggerButton: HTMLButtonElement | undefined;
-  /** What had focus when the overlay opened; focus goes back there on close. */
+  /**
+   * Where focus goes back when the booking closes: what had focus when it opened, or, when it
+   * replaced another booking, what opened that one. The overlay restores it; the modal restores
+   * focus itself and keeps this only to hand it over.
+   */
   let opener: HTMLElement | null = null;
   let releaseScroll: (() => void) | null = null;
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,8 +83,18 @@
   const leaveActive = (): void => {
     if (activeBooking?.id === bookingId) activeBooking = null;
   };
-  /** Another booking opens: close this one. */
-  const handOver = (): void => hide();
+  /**
+   * Another booking opens: close this one completely (scroll, focus, its close event) and
+   * answer where focus should go back to when the next one closes. The modal's own controls
+   * leave the page only on its next update, so what holds focus right now is no answer.
+   */
+  const handOver = (): HTMLElement | null => {
+    const target = opener;
+    hide();
+    return target;
+  };
+  const connected = (element: HTMLElement | null | undefined): HTMLElement | null =>
+    element?.isConnected ? element : null;
 
   const titleId = `reservine-overlay-title-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -135,11 +149,24 @@
 
   function show(): void {
     if (phase === 'open' || destroyed || typeof document === 'undefined') return;
+    // One booking per page: the one open now finishes its close before this one starts.
+    let handedOpener: HTMLElement | null = null;
+    if (activeBooking && activeBooking.id !== bookingId) {
+      handedOpener = activeBooking.handOver();
+      // Its close listener may have opened a booking itself (this one included): that later
+      // open stands, and this one gives way rather than leave two open. (The listener ran
+      // inside handOver(), so `phase` may have changed under the narrowing above.)
+      if ((phase as Phase) === 'open' || destroyed) return;
+      if (activeBooking) {
+        if (opened) {
+          opened = false;
+          onOpenChange(false);
+        }
+        return;
+      }
+    }
     clearTimeout(exitTimer);
     exitRun += 1;
-    // One booking per page: the one open now closes first, so its focus is back on the page
-    // before this one notes where focus goes on close.
-    if (activeBooking && activeBooking.id !== bookingId) activeBooking.handOver();
     // An overlay still playing its exit reopens as itself.
     if (phase === 'closed') detectDevice();
 
@@ -147,11 +174,9 @@
     // Every open starts the booking fresh at the url the element asks for now (its plan,
     // service and font size), a reopen during the overlay's exit included.
     iframeSrc = nextIframeSrc();
-    if (!useModal) {
-      // The modal restores focus and locks the body scroll itself, as it always has.
-      opener = focusedElement() ?? triggerButton ?? null;
-      releaseScroll ??= lockPageScroll();
-    }
+    opener = connected(handedOpener) ?? focusedElement() ?? triggerButton ?? null;
+    // The modal locks the body scroll itself, as it always has.
+    if (!useModal) releaseScroll ??= lockPageScroll();
     activeBooking = { id: bookingId, handOver };
     phase = 'open';
 
@@ -168,6 +193,8 @@
    * full-screen overlay has no backdrop: it covers the whole page), the embedded app's
    * `reservine-close`, the element's `close()` and `opened = false`. The page is handed back
    * at once (scroll, focus, taps); the overlay goes inert and only its exit motion outlives this call.
+   * The close event goes out last, once the close is complete: a listener that opens another
+   * booking finds this one fully closed.
    */
   function hide(): void {
     if (phase !== 'open') return;
@@ -176,25 +203,24 @@
     if (useModal) {
       // The modal closes at once (no exit motion); its content hands back focus and the scroll.
       phase = 'closed';
+      opener = null;
       removeModalIframe();
-      if (opened) opened = false;
-      onOpenChange(false);
-      return;
-    }
+    } else {
+      phase = 'closing';
+      releaseScroll?.();
+      releaseScroll = null;
 
-    phase = 'closing';
-    releaseScroll?.();
-    releaseScroll = null;
+      // Focus goes back where it came from; if that has left the page, to this element's trigger.
+      const target = connected(opener) ?? connected(triggerButton);
+      opener = null;
+      target?.focus({ preventScroll: true });
+
+      const run = (exitRun += 1);
+      void tick().then(() => awaitExit(run));
+    }
 
     if (opened) opened = false;
     onOpenChange(false);
-
-    const target = opener;
-    opener = null;
-    if (target?.isConnected) target.focus({ preventScroll: true });
-
-    const run = (exitRun += 1);
-    void tick().then(() => awaitExit(run));
   }
 
   /** Unmounts once every exit animation has finished; at once where nothing animates (or no WAAPI). */

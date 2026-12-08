@@ -293,6 +293,30 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     history.expectUntouched();
   });
 
+  it('keeps one booking open when a close listener of the outgoing one opens another during the handover', async () => {
+    const [first, second, third] = [await mountButton(), await mountButton(), await mountButton()];
+    first.addEventListener('reservine-open-change', (event) => {
+      if (!(event as CustomEvent).detail.open) third.open();
+    });
+    first.open();
+    await flush();
+
+    second.open();
+    await flush();
+
+    // The open the listener asked for, the later one, stands; the interrupted one gives way.
+    expect([first.opened, second.opened, third.opened]).toEqual([false, false, true]);
+    expect(overlays()).toHaveLength(1);
+    expect(trigger(second)?.getAttribute('aria-expanded')).toBe('false');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await flush();
+    expect([first.opened, second.opened, third.opened]).toEqual([false, false, false]);
+    expect(overlays()).toHaveLength(0);
+    expect(isLocked()).toBe(false);
+    expect(html().getAttribute('style')).toBeNull();
+  });
+
   it('cleans up when the element is removed while open', async () => {
     const element = await mountButton();
     element.open();
@@ -601,6 +625,43 @@ describe('the classic modal (a desktop with a mouse)', () => {
     expect(isLocked()).toBe(false);
     expect(html().getAttribute('style')).toBeNull();
     history.expectUntouched();
+  });
+
+  it('hands focus over with the booking: an overlay opened over the modal returns focus to what opened the modal', async () => {
+    const [modalButton, overlayButton] = [await mountButton(), await mountButton()];
+    trigger(modalButton)?.focus();
+    trigger(modalButton)?.click();
+    await flush();
+    expect(document.activeElement).toBe(modalCloses()[0]);
+
+    setDevice({ width: 800, coarse: false });
+    overlayButton.open();
+    await flush();
+    expect(document.activeElement).toBe(closeControl());
+
+    overlayButton.close();
+    await flush();
+    expect(document.activeElement).toBe(modalButton);
+    expect(modalButton.shadowRoot?.activeElement).toBe(trigger(modalButton));
+  });
+
+  it('returns focus to its own trigger when what opened the modal it replaced has left the page', async () => {
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    const [modalButton, overlayButton] = [await mountButton(), await mountButton()];
+    outside.focus();
+    modalButton.open();
+    await flush();
+
+    setDevice({ width: 800, coarse: false });
+    overlayButton.open();
+    await flush();
+    outside.remove();
+
+    overlayButton.close();
+    await flush();
+    expect(document.activeElement).toBe(overlayButton);
+    expect(overlayButton.shadowRoot?.activeElement).toBe(trigger(overlayButton));
   });
 
   it('keeps one modal open per page: opening another closes the open one, and the new one holds Escape and focus', async () => {
