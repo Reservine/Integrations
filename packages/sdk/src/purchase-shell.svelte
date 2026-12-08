@@ -200,6 +200,8 @@
     if (phase !== 'open') return;
     leaveActive();
 
+    let focusTarget: HTMLElement | null = null;
+    let run = exitRun;
     if (useModal) {
       // The modal closes at once (no exit motion); its content hands back focus and the scroll.
       phase = 'closed';
@@ -211,16 +213,20 @@
       releaseScroll = null;
 
       // Focus goes back where it came from; if that has left the page, to this element's trigger.
-      const target = connected(opener) ?? connected(triggerButton);
+      focusTarget = connected(opener) ?? connected(triggerButton);
       opener = null;
-      target?.focus({ preventScroll: true });
 
-      const run = (exitRun += 1);
+      run = exitRun += 1;
       void tick().then(() => awaitExit(run));
     }
 
     if (opened) opened = false;
     onOpenChange(false);
+
+    // Focus moves only once the close is committed and announced, so a focus handler that reopens
+    // this booking opens a new one rather than one this close then shuts; and not at all if a
+    // close listener already reopened it.
+    if (focusTarget && phase === 'closing' && run === exitRun) focusTarget.focus({ preventScroll: true });
   }
 
   /** Unmounts once every exit animation has finished; at once where nothing animates (or no WAAPI). */

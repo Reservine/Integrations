@@ -317,6 +317,28 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect(html().getAttribute('style')).toBeNull();
   });
 
+  it('lets a focus handler on the trigger reopen the booking: the close is committed before focus returns', async () => {
+    const element = await mountButton();
+    trigger(element)?.focus();
+    trigger(element)?.click();
+    await flush();
+
+    let reopened = false;
+    trigger(element)?.addEventListener('focus', () => {
+      if (reopened) return;
+      reopened = true;
+      element.open();
+    });
+
+    closeControl()?.click();
+    await flush();
+
+    // The reopen the focus handler asked for stands; the close that returned focus does not shut it.
+    expect(reopened).toBe(true);
+    expect(element.opened).toBe(true);
+    expect(overlays()).toHaveLength(1);
+  });
+
   it('cleans up when the element is removed while open', async () => {
     const element = await mountButton();
     element.open();
