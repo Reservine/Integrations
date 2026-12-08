@@ -9,7 +9,7 @@ This repository owns the public `@reservine/sdk` package, its framework adapters
 - `infra` — AWS CDK stack for private S3 storage, CloudFront, TLS, and GitHub release identity
 - `.github/workflows` — verification, atomic release promotion, and rollback
 
-`packages/sdk/src/purchase-shell.svelte` is the single modal/drawer/iframe implementation; `reservine-button.component.svelte` and `reservine-memberships.component.svelte` are the only two UI elements built on it. Framework adapters map their native property, event, and ref conventions onto those elements and stay thin.
+`packages/sdk/src/purchase-shell.svelte` is the single booking modal/overlay + iframe implementation; `reservine-button.component.svelte` and `reservine-memberships.component.svelte` are the only two UI elements built on it. Framework adapters map their native property, event, and ref conventions onto those elements and stay thin.
 
 ## Development
 

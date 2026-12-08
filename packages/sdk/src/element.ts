@@ -13,7 +13,7 @@ import {
 
 let registration: Promise<void> | undefined;
 
-/** Any Reservine element that owns an openable surface (booking modal, membership checkout). */
+/** Any Reservine element that owns an openable surface (booking overlay, membership checkout). */
 export interface ReservineOpenableElement extends HTMLElement {
   opened: boolean;
   open(): void;

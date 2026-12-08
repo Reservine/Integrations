@@ -70,6 +70,14 @@ The compatible `v1` channel automatically receives non-breaking releases. Exact 
 
 `window.ReservineSDK.version` reports the release the page is running (for example `1.1.1`).
 
+## The booking modal and overlay
+
+On a desktop with a mouse (at least 1024px wide, no touch screen) the booking and the membership checkout open in the same centred modal as before 1.6.0, unchanged.
+
+Since SDK 1.6.0 every touch device (phones, tablets, touch laptops) and every narrower window gets a full-screen overlay instead of the drawer: the whole screen at any width, safe-area aware. A slim header carries a labelled close control and the title (the venue for memberships). It slides up and fades in, and plays a quicker exit before it unmounts; under `prefers-reduced-motion` it only fades. The form is chosen when the booking opens.
+
+Both close on their close control, Escape and the embedded app's own Close. The modal also closes on a click on the dimmed page; the full-screen overlay covers the whole page and has no backdrop. Neither adds an entry to the page's history, as in 1.5: the browser's or the OS's back (Android back, iOS swipe-back) leaves the page with the booking open, it does not close it. Escape is heard while focus is on the window's own controls: once focus is inside the booking frame its keys stay there, and the close control still closes it (the modal's dimmed page too). Every open starts the booking fresh at the element's current plan, service and font size; where the visitor was inside the booking is never kept. Only the element's own iframe is heard, and only while the window is open: another Reservine frame on the page cannot close it or report a purchase to it. A page has one booking open at a time: opening another element closes the one that is open. In the overlay, focus moves in, stays there, and returns to the control that opened it. The page scroll is locked with `overflow: hidden !important`, on `<body>` for the modal as before and on `<html>` and `<body>` for the overlay. It is one lock shared by every modal and overlay on the page: the first to open saves the host's own inline styles and the last to close hands them back, including when an element is removed while open.
+
 ## Memberships widget
 
 `<reservine-memberships>` renders the tenant's membership plans as cards inside your own page and opens the Reservine checkout (login, billing, Apple/Google Pay, saved cards, 3DS) when a visitor clicks Buy.
@@ -92,7 +100,7 @@ Configuration, shared by every adapter:
 
 Every adapter emits `openChange` (checkout opened/closed) and `purchased` with `{ orderId, planId }`; the plain element dispatches the same as the DOM events `reservine-open-change` and `reservine-membership-purchased`. For fine-grained styling set `--reservine-*` custom properties on the element; they win over both the tenant palette and the props.
 
-Since SDK 1.5.0 the checkout can close itself: after a purchase its own Close button asks the host and the modal or drawer closes, firing the same open-change event. Nothing to configure.
+Since SDK 1.5.0 the checkout can close itself: after a purchase its own Close button asks the host and the modal or overlay closes, firing the same open-change event. Nothing to configure.
 
 Day-based plans (a 14-day pass) show their period in days since SDK 1.2.0: "Valid for 14 days", and a day subscription prices and counts uses per period ("/ 14 days", "8 uses every 14 days"). Earlier SDKs omit the validity row for day plans and still price a day subscription per month.
 

@@ -1,22 +1,8 @@
-<script context="module" lang="ts">
-  let bodyScrollLockCount = 0;
-  let originalBodyOverflow = '';
-
-  function lockBodyScroll(): void {
-    if (bodyScrollLockCount === 0) originalBodyOverflow = document.body.style.overflow;
-    bodyScrollLockCount += 1;
-    document.body.style.overflow = 'hidden';
-  }
-
-  function unlockBodyScroll(): void {
-    bodyScrollLockCount = Math.max(0, bodyScrollLockCount - 1);
-    if (bodyScrollLockCount === 0) document.body.style.overflow = originalBodyOverflow;
-  }
-</script>
-
 <script lang="ts">
   import { getContext, onMount, onDestroy } from 'svelte';
   import type { Writable } from 'svelte/store';
+
+  import { lockPageScroll } from '../../overlay/scroll-lock';
 
   const { open, close } = getContext<{ open: Writable<boolean>; close: () => void }>('modal');
 
@@ -27,7 +13,8 @@
   let contentElement: HTMLDivElement;
   let closeButtonElement: HTMLButtonElement;
   let previouslyFocusedElement: HTMLElement | undefined;
-  let bodyScrollLocked = false;
+  /** The modal's body-only share of the page's one scroll lock (the overlay also locks `<html>`). */
+  let releaseBodyScroll: (() => void) | null = null;
 
   onMount(() => {
     // Create portal target outside shadow DOM
@@ -110,10 +97,7 @@
       if (isOpening) queueMicrotask(() => closeButtonElement.focus());
 
       // Prevent body scroll when modal is open
-      if (!bodyScrollLocked) {
-        lockBodyScroll();
-        bodyScrollLocked = true;
-      }
+      releaseBodyScroll ??= lockPageScroll({ root: false });
     } else {
       // Clean up
       if (overlayElement && overlayElement.parentNode) {
@@ -125,10 +109,8 @@
       if (contentElement && contentElement.parentNode) {
         contentElement.parentNode.removeChild(contentElement);
       }
-      if (bodyScrollLocked) {
-        unlockBodyScroll();
-        bodyScrollLocked = false;
-      }
+      releaseBodyScroll?.();
+      releaseBodyScroll = null;
       previouslyFocusedElement?.focus();
       previouslyFocusedElement = undefined;
     }
@@ -141,7 +123,8 @@
     if (closeButtonElement) {
       closeButtonElement.removeEventListener('click', close);
     }
-    if (bodyScrollLocked) unlockBodyScroll();
+    releaseBodyScroll?.();
+    releaseBodyScroll = null;
   });
 
   export function getContentElement() {

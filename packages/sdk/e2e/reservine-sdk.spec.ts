@@ -6,6 +6,10 @@ import type { ReservineMembershipsData } from '../src/contract';
 
 const expectedTenantOrigin = 'https://mytimegym.reservine.me';
 
+/** The page's place in its own history (Chromium's Navigation API); the booking never moves it. */
+const historyIndex = (page: import('@playwright/test').Page) =>
+  page.evaluate(() => (window as unknown as { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index);
+
 test.describe('Reservine SDK playground', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
@@ -57,21 +61,26 @@ test.describe('Reservine SDK playground', () => {
       .toBe(expectedTenantOrigin);
   });
 
-  test('supports controlled desktop modal open, close, Escape, events, and focus restoration', async (
+  test('supports controlled desktop modal open, close, Escape, the dimmed page, events, and focus restoration', async (
     { page },
     testInfo
   ) => {
     test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-modal journey');
 
+    const url = page.url();
+    const hostIndex = await historyIndex(page);
+    const hostLength = await page.evaluate(() => history.length);
     const openControl = page.getByTestId('open-controlled');
     const wrappedButton = page.getByTestId('wrapped-button');
     const state = page.getByTestId('open-state');
+    // A desktop with a mouse keeps the SDK 1.5 modal, never the full-screen overlay.
     const dialog = page.getByRole('dialog', { name: 'Reservine booking' });
 
     await openControl.click();
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Close modal' })).toBeFocused();
     await expect(state).toHaveText('open');
+    await expect(page.locator('[data-reservine-overlay]')).toHaveCount(0);
 
     await wrappedButton.evaluate((element: HTMLElement & { close: () => void }) => element.close());
     await expect(dialog).toBeHidden();
@@ -83,6 +92,17 @@ test.describe('Reservine SDK playground', () => {
     await expect(dialog).toBeHidden();
     await expect(state).toHaveText('closed');
     await expect(openControl).toBeFocused();
+
+    await openControl.click();
+    await expect(dialog).toBeVisible();
+    await page.mouse.click(4, 4);
+    await expect(dialog).toBeHidden();
+    await expect(state).toHaveText('closed');
+
+    // As in 1.5, the modal never touches the host page's history.
+    expect(page.url()).toBe(url);
+    expect(await historyIndex(page)).toBe(hostIndex);
+    expect(await page.evaluate(() => history.length)).toBe(hostLength);
   });
 
   test('reliably attaches the booking iframe for controlled desktop open', async ({ page }, testInfo) => {
@@ -107,20 +127,80 @@ test.describe('Reservine SDK playground', () => {
     );
   });
 
-  test('supports the mobile drawer open and close event contract', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'mobile-chromium', 'Mobile-drawer journey');
+  test('three buttons on a desktop page each open and close the modal, and the page scrolls after', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-chromium', 'Desktop-modal journey');
+
+    await page.evaluate(() => {
+      for (const label of ['First', 'Second', 'Third']) {
+        const element = document.createElement('reservine-button');
+        element.setAttribute('partner', 'mytimegym');
+        element.setAttribute('text', `${label} booking`);
+        document.querySelector('main')?.prepend(element);
+      }
+    });
+    const dialog = page.getByRole('dialog', { name: 'Reservine booking' });
+
+    for (const label of ['First', 'Second', 'Third']) {
+      await page.getByRole('button', { name: `${label} booking` }).click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toHaveCount(1);
+      await dialog.getByRole('button', { name: 'Close modal' }).click();
+      await expect(dialog).toBeHidden();
+    }
+
+    expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
+    await page.getByTestId('open-controlled').click();
+    await expect(page.getByTestId('open-state')).toHaveText('open');
+  });
+
+  test.describe('on a touch tablet', () => {
+    test.use({ viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true });
+
+    test('opens the full-screen overlay, not the modal, even at desktop width', async ({ page }, testInfo) => {
+      test.skip(testInfo.project.name !== 'desktop-chromium', 'One Chromium tablet emulation');
+
+      expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+      await page.getByTestId('wrapped-trigger').tap();
+
+      const dialog = page.getByRole('dialog', { name: 'Booking' });
+      await expect(dialog).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Reservine booking' })).toHaveCount(0);
+      await expect
+        .poll(async () => {
+          const box = await dialog.boundingBox();
+          return box ? [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)] : null;
+        })
+        .toEqual([0, 0, 1180, 820]);
+
+      await dialog.getByRole('button', { name: 'Close and return to the page' }).tap();
+      await expect(dialog).toBeHidden();
+      await expect(page.getByTestId('open-state')).toHaveText('closed');
+    });
+  });
+
+  test('opens a full-screen overlay on phones and closes it with the close control', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
     const wrappedButton = page.getByTestId('wrapped-button');
     const state = page.getByTestId('open-state');
 
     await wrappedButton.getByTestId('wrapped-trigger').click();
 
-    const closeButton = page.getByRole('button', { name: 'Close booking' });
+    const dialog = page.getByRole('dialog', { name: 'Booking' });
+    const closeButton = dialog.getByRole('button', { name: 'Close and return to the page' });
     const iframe = page.locator('iframe[title="Reservine"]');
     await expect(closeButton).toBeVisible();
     await expect(iframe).toHaveCount(1);
     await expect(iframe).toHaveAttribute('src', /^https:\/\/mytimegym\.reservine\.me\//);
     await expect(state).toHaveText('open');
+
+    const viewport = page.viewportSize();
+    await expect
+      .poll(async () => {
+        const box = await dialog.boundingBox();
+        return box && viewport ? [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)] : null;
+      })
+      .toEqual([0, 0, viewport?.width, viewport?.height]);
 
     await closeButton.click();
     await expect(closeButton).toBeHidden();
@@ -128,49 +208,173 @@ test.describe('Reservine SDK playground', () => {
     await expect(state).toHaveText('closed');
   });
 
-  test('restores the page scroll instantly on close under a host smooth-scroll rule', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'mobile-chromium', 'The drawer pins the body and restores the scroll');
+  test('leaves the host history untouched: opening, the close control and Escape add or take off no entry', async (
+    { page },
+    testInfo
+  ) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
+
+    await page.evaluate(() => history.replaceState({ idx: 3, key: 'host' }, ''));
+    const url = page.url();
+    const hostIndex = await historyIndex(page);
+    const hostLength = await page.evaluate(() => history.length);
+    const trigger = page.getByTestId('wrapped-trigger');
+    const dialog = page.getByRole('dialog', { name: 'Booking' });
+    const expectHistoryUntouched = async () => {
+      expect(page.url()).toBe(url);
+      expect(await historyIndex(page)).toBe(hostIndex);
+      expect(await page.evaluate(() => history.length)).toBe(hostLength);
+      expect(await page.evaluate(() => history.state as unknown)).toEqual({ idx: 3, key: 'host' });
+    };
+
+    await trigger.tap();
+    await expect(dialog).toBeVisible();
+    await expectHistoryUntouched();
+    await dialog.getByRole('button', { name: 'Close and return to the page' }).tap();
+    await expect(dialog).toBeHidden();
+    await expectHistoryUntouched();
+
+    await trigger.tap();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expectHistoryUntouched();
+  });
+
+  // Since the owner's decision of 2026-12-07 back is not a close route: it leaves the gym's page,
+  // as it did with the 1.5 drawer. (`page.goBack()` is the browser's own traversal.)
+  test('lets the browser\'s own Back leave the page with the booking open, as in 1.5', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
+
+    const previous = page.url();
+    await page.goto('/?gym-page');
+    await page.getByTestId('wrapped-trigger').tap();
+    await expect(page.getByRole('dialog', { name: 'Booking' })).toBeVisible();
+
+    await page.goBack();
+    await expect.poll(() => page.url()).toBe(previous);
+  });
+
+  test('hands back the host\'s own inline overflow and gutter declarations with their !important', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
+
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('style', 'overflow-y: scroll !important; scrollbar-gutter: stable !important');
+      document.body.setAttribute('style', 'overflow: auto !important');
+    });
+    // A host stylesheet rule with !important must not outrank the lock either.
+    await page.addStyleTag({ content: 'html { overflow-y: scroll !important; } body { overflow-y: auto !important; }' });
+    const declarations = () =>
+      page.evaluate(() =>
+        [
+          [document.documentElement, ['overflow-x', 'overflow-y', 'scrollbar-gutter']],
+          [document.body, ['overflow-x', 'overflow-y']]
+        ].flatMap(([element, properties]) =>
+          (properties as string[]).map((property) => {
+            const style = (element as HTMLElement).style;
+            return `${property}: ${style.getPropertyValue(property)} ${style.getPropertyPriority(property)}`.trim();
+          })
+        )
+      );
+    const before = await declarations();
+    expect(before).toEqual([
+      'overflow-x:',
+      'overflow-y: scroll important',
+      'scrollbar-gutter: stable important',
+      'overflow-x: auto important',
+      'overflow-y: auto important'
+    ]);
+
+    const trigger = page.getByTestId('wrapped-trigger');
+    await trigger.click();
+    const closeButton = page.getByRole('button', { name: 'Close and return to the page' });
+    await expect(closeButton).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).toBe('hidden');
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflowY)).toBe('hidden');
+
+    await closeButton.click();
+    await expect(closeButton).toBeHidden();
+    expect(await declarations()).toEqual(before);
+  });
+
+  test('hands back a host overflow shorthand written with var() as the host wrote it', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
+
+    await page.evaluate(() => {
+      document.body.setAttribute('style', '--page-overflow: auto; overflow: var(--page-overflow) !important');
+    });
+    // A var() shorthand reads back whole while its longhands read as empty.
+    const declaration = () =>
+      page.evaluate(() => {
+        const style = document.body.style;
+        return {
+          overflow: `${style.getPropertyValue('overflow')} ${style.getPropertyPriority('overflow')}`.trim(),
+          longhands: [style.getPropertyValue('overflow-x'), style.getPropertyValue('overflow-y')],
+          computed: getComputedStyle(document.body).overflowY
+        };
+      });
+    const before = await declaration();
+    expect(before).toEqual({ overflow: 'var(--page-overflow) important', longhands: ['', ''], computed: 'auto' });
+
+    const trigger = page.getByTestId('wrapped-trigger');
+    await trigger.click();
+    const closeButton = page.getByRole('button', { name: 'Close and return to the page' });
+    await expect(closeButton).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflowY)).toBe('hidden');
+
+    await closeButton.click();
+    await expect(closeButton).toBeHidden();
+    expect(await declaration()).toEqual(before);
+  });
+
+  test('keeps the page scroll and hands the host its <html> and <body> styles back', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
     await page.addStyleTag({ content: 'html { scroll-behavior: smooth !important; } body { padding-bottom: 200vh; }' });
     const trigger = page.getByTestId('wrapped-trigger');
     await trigger.evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
     const before = await page.evaluate(() => Math.round(window.scrollY));
     expect(before).toBeGreaterThan(100);
-    const near = (y: number) => Math.abs(y - before) <= 2;
+    const styles = () =>
+      page.evaluate(() => [document.documentElement.getAttribute('style'), document.body.getAttribute('style')]);
+    const stylesBefore = await styles();
 
     await trigger.click();
-    const closeButton = page.getByRole('button', { name: 'Close booking' });
+    const closeButton = page.getByRole('button', { name: 'Close and return to the page' });
     await expect(closeButton).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflow)).toBe('hidden');
+    expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(before);
 
-    await page.evaluate(() => {
-      const samples: number[] = [];
-      (window as Window & { scrollSamples?: number[] }).scrollSamples = samples;
-      const tick = () => {
-        samples.push(Math.round(window.scrollY));
-        if (samples.length < 120) requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    });
-    await closeButton.click();
-    await expect.poll(async () => near(await page.evaluate(() => window.scrollY))).toBe(true);
-
-    // Pinned at 0 while open, then straight back — no smooth-scroll frames in between.
-    const samples = await page.evaluate(() => (window as Window & { scrollSamples?: number[] }).scrollSamples ?? []);
-    expect(samples.filter((y) => y > 2 && !near(y))).toEqual([]);
+    await page.getByTestId('wrapped-button').evaluate((element: HTMLElement & { close: () => void }) => element.close());
+    await expect(closeButton).toBeHidden();
+    expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(before);
+    expect(await styles()).toEqual(stylesBefore);
   });
 
-  test('hands the host its <html> scroll styles back after a programmatic drawer close', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'mobile-chromium', 'Mobile-drawer journey');
+  test('three buttons on one page each open and close, and the page stays tappable after', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-chromium', 'Phone journey');
 
-    const wrappedButton = page.getByTestId('wrapped-button');
-    const html = page.locator('html');
-    await wrappedButton.getByTestId('wrapped-trigger').click();
-    await expect(page.getByRole('button', { name: 'Close booking' })).toBeVisible();
-    await expect(html).toHaveAttribute('style', /overscroll-behavior: none/);
+    await page.evaluate(() => {
+      for (const label of ['First', 'Second', 'Third']) {
+        const element = document.createElement('reservine-button');
+        element.setAttribute('partner', 'mytimegym');
+        element.setAttribute('text', `${label} booking`);
+        document.querySelector('main')?.prepend(element);
+      }
+    });
+    const dialog = page.getByRole('dialog', { name: 'Booking' });
 
-    await wrappedButton.evaluate((element: HTMLElement & { close: () => void }) => element.close());
-    await expect(page.getByRole('button', { name: 'Close booking' })).toBeHidden();
-    await expect(html).not.toHaveAttribute('style', /scroll-behavior/);
+    for (const label of ['First', 'Second', 'Third']) {
+      await page.getByRole('button', { name: `${label} booking` }).click();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Close and return to the page' }).click();
+      await expect(dialog).toBeHidden();
+    }
+
+    await expect(page.locator('[data-reservine-overlay]')).toHaveCount(0);
+    // A host control under where the overlay was takes the tap.
+    await page.getByTestId('open-controlled').click();
+    await expect(page.getByTestId('open-state')).toHaveText('open');
   });
 
   test('reserves one typical card row while loading, so the plans replace it without a shift', async ({ page }) => {
