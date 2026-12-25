@@ -1,6 +1,8 @@
 # @reservine/sdk
 
-The official typed SDK for embedding Reservine booking experiences. A single lean Svelte custom element powers the browser integration and the React, Vue, Svelte, and Angular adapters.
+The official typed SDK for embedding Reservine booking and membership checkout: two Svelte custom elements, with React, Vue, Svelte, and Angular adapters.
+
+The package is not published to npm yet, so the adapters cannot be installed from there; sites load `https://cdn.reservine.io/sdk/v1.js`.
 
 ## Public API
 

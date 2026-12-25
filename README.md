@@ -1,6 +1,6 @@
 # Reservine integrations
 
-This repository owns the public `@reservine/sdk` package, its framework adapters, the browser CDN artifact, and the AWS infrastructure that distributes it.
+This repository owns the public Reservine browser SDK: the bundle on `cdn.reservine.io`, the `@reservine/sdk` package with its framework adapters (not published to npm yet), and the AWS infrastructure that distributes them.
 
 ## Architecture
 
