@@ -277,6 +277,24 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
       expect(bar()).toBe('header');
     });
 
+    it('stands over a page that never finishes loading for 12 seconds at most', async () => {
+      const element = await mountButton();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      element.open();
+      await vi.advanceTimersByTimeAsync(8000);
+      // A page that loads late does not start the wait over
+      bookingFrame()?.dispatchEvent(new Event('load'));
+      await vi.advanceTimersByTimeAsync(3900);
+      expect(bar()).toBe('loading');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(bar()).toBe('header');
+
+      // The app's word still counts, however late
+      post({ type: 'reservine-bar', drawn: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bar()).toBe('app');
+    });
+
     it('hears only a well-formed word from its own frame', async () => {
       await openOverlay();
       post({ type: 'reservine-bar', drawn: true }, window);
@@ -481,8 +499,9 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
       expect(overlays()).toHaveLength(1);
       expect(overlays()[0].dataset.state).toBe('open');
       expect(overlays()[0].hasAttribute('inert')).toBe(false);
-      // The same overlay and iframe, now on the booking just asked for.
-      expect(bookingFrame()).toBe(frame);
+      // The same overlay with an iframe of its own, on the booking just asked for: a word the last
+      // page still had under way is not taken for this one's.
+      expect(bookingFrame()).not.toBe(frame);
       expect(new URL(bookingFrame()?.getAttribute('src') ?? '').searchParams.get('service')).toBe('2');
       finishExit();
       await flush();

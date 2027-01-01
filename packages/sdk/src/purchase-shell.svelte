@@ -67,6 +67,8 @@
 
   /** A page that loaded this long ago and draws no bar is not going to (a slow phone starts the app in 3 s). */
   const BAR_GRACE_MS = 6000;
+  /** The longest the header may stand over the frame after an open, a page that never finishes loading included. */
+  const BAR_WAIT_MS = 12000;
 
   /** The exit is ≤ 200ms; past this the overlay unmounts even if no animation reported its end. */
   const EXIT_FALLBACK_MS = 400;
@@ -87,6 +89,10 @@
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
   let bar: Bar = 'loading';
   let barTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When the header stops waiting for the app's word (`BAR_WAIT_MS` after the open). */
+  let barDeadline = 0;
+  /** Counts opens: each has an iframe of its own, so a word from the last one's page is never taken for its own. */
+  let openRun = 0;
   /** Counts exits and opens: an exit's late animation end unmounts only if nothing came after it. */
   let exitRun = 0;
   let destroyed = false;
@@ -189,8 +195,10 @@
     // Every open starts the booking fresh at the url the element asks for now (its plan,
     // service and font size), a reopen during the overlay's exit included.
     iframeSrc = nextIframeSrc();
-    clearTimeout(barTimer);
+    openRun += 1;
     bar = 'loading';
+    barDeadline = Date.now() + BAR_WAIT_MS;
+    waitForBar(BAR_WAIT_MS);
     opener = connected(handedOpener) ?? focusedElement() ?? triggerButton ?? null;
     // The modal locks the body scroll itself, as it always has.
     if (!useModal) releaseScroll ??= lockPageScroll();
@@ -361,11 +369,15 @@
 
   /** A page that draws no bar never says so (a bank's, an older app): the header takes its room. */
   function handleFrameLoad(): void {
+    if (bar === 'loading') waitForBar(Math.min(BAR_GRACE_MS, barDeadline - Date.now()));
+  }
+
+  /** The header waits this long for the app's word, then takes its own room. */
+  function waitForBar(ms: number): void {
     clearTimeout(barTimer);
-    if (bar !== 'loading') return;
     barTimer = setTimeout(() => {
       if (bar === 'loading') bar = 'header';
-    }, BAR_GRACE_MS);
+    }, ms);
   }
 
   // --- the iframe's messages ------------------------------------------------------
@@ -590,7 +602,9 @@
         <div class="r-ov-title" id={titleId}>{heading}</div>
       </div>
       <div class="r-ov-body">
-        <iframe bind:this={frame} title="Reservine" allow="payment" src={iframeSrc} on:load={handleFrameLoad}></iframe>
+        {#key openRun}
+          <iframe bind:this={frame} title="Reservine" allow="payment" src={iframeSrc} on:load={handleFrameLoad}></iframe>
+        {/key}
       </div>
     </div>
   </div>
