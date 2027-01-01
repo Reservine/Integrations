@@ -15,8 +15,10 @@
    *   centred modal (`components/modal`), unchanged since SDK 1.5: its own look, close
    *   control, Escape, backdrop, focus and body scroll lock;
    * - everything else (phones, tablets, touch laptops, narrow windows) gets a full-screen
-   *   overlay with one header (close control + title). No drawer, no drag: the iframe
-   *   swallows every touch, so nothing but the header could ever move a sheet.
+   *   overlay with ONE bar: the embedded app's own, which has the window's close control in it.
+   *   The overlay's header (close control + title) stands in its place while the app loads and
+   *   on a page that draws no bar (a bank's). No drawer, no drag: the iframe swallows every
+   *   touch, so nothing but the header could ever move a sheet.
    *
    * Both share the open/close lifecycle here: one booking per page (opening another closes
    * this one) and the embedded app's Close. Neither touches the host page's history: the
@@ -55,6 +57,17 @@
   /** `closing` keeps the overlay mounted while its exit plays; taps already reach the page. */
   type Phase = 'closed' | 'open' | 'closing';
 
+  /**
+   * Who draws the overlay's bar. `loading`: the header stands over the top of the full-height
+   * frame, exactly where the app's bar will be, so nothing moves when it gives way. `app`: the
+   * app draws it and the header is gone. `header`: the page in the frame draws none, so the
+   * header keeps its own room above it.
+   */
+  type Bar = 'loading' | 'app' | 'header';
+
+  /** A page that loaded this long ago and draws no bar is not going to (a slow phone starts the app in 3 s). */
+  const BAR_GRACE_MS = 6000;
+
   /** The exit is ≤ 200ms; past this the overlay unmounts even if no animation reported its end. */
   const EXIT_FALLBACK_MS = 400;
 
@@ -72,6 +85,8 @@
   let opener: HTMLElement | null = null;
   let releaseScroll: (() => void) | null = null;
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
+  let bar: Bar = 'loading';
+  let barTimer: ReturnType<typeof setTimeout> | undefined;
   /** Counts exits and opens: an exit's late animation end unmounts only if nothing came after it. */
   let exitRun = 0;
   let destroyed = false;
@@ -174,6 +189,8 @@
     // Every open starts the booking fresh at the url the element asks for now (its plan,
     // service and font size), a reopen during the overlay's exit included.
     iframeSrc = nextIframeSrc();
+    clearTimeout(barTimer);
+    bar = 'loading';
     opener = connected(handedOpener) ?? focusedElement() ?? triggerButton ?? null;
     // The modal locks the body scroll itself, as it always has.
     if (!useModal) releaseScroll ??= lockPageScroll();
@@ -199,6 +216,7 @@
   function hide(): void {
     if (phase !== 'open') return;
     leaveActive();
+    clearTimeout(barTimer);
 
     let focusTarget: HTMLElement | null = null;
     let run = exitRun;
@@ -306,7 +324,7 @@
         `color: ${ResConsole.yellow}; font-weight: bold;`,
         'color: inherit;'
       );
-      return buildUrl(adjustedFontSize);
+      return withAppBar(buildUrl(adjustedFontSize));
     }
 
     console.log(
@@ -315,7 +333,39 @@
       'color: inherit;',
       `color: ${ResConsole.yellow}; font-weight: bold;`
     );
-    return buildUrl();
+    return withAppBar(buildUrl());
+  }
+
+  /** Only the overlay hands its bar over: the modal has no bar, its close control stands outside. */
+  function withAppBar(src: string): string {
+    if (useModal) return src;
+    try {
+      const url = new URL(src);
+      url.searchParams.set(IntegrationConstants.reservineBar, IntegrationConstants.reservineBarApp);
+      return url.toString();
+    } catch {
+      return src;
+    }
+  }
+
+  // --- the overlay's one bar ------------------------------------------------------
+
+  /** The app says whether it draws the window's bar right now. */
+  function handBar(drawn: boolean): void {
+    clearTimeout(barTimer);
+    const held = document.activeElement === closeButton;
+    bar = drawn ? 'app' : 'header';
+    // The header leaves with its close control: focus goes on to the page that has one now.
+    if (drawn && held) frame?.focus({ preventScroll: true });
+  }
+
+  /** A page that draws no bar never says so (a bank's, an older app): the header takes its room. */
+  function handleFrameLoad(): void {
+    clearTimeout(barTimer);
+    if (bar !== 'loading') return;
+    barTimer = setTimeout(() => {
+      if (bar === 'loading') bar = 'header';
+    }, BAR_GRACE_MS);
   }
 
   // --- the iframe's messages ------------------------------------------------------
@@ -344,6 +394,11 @@
       return;
     }
 
+    if (message.type === IntegrationConstants.reservineBar) {
+      if (!useModal) handBar(message.drawn);
+      return;
+    }
+
     onMessage?.(message);
   };
 
@@ -353,7 +408,8 @@
     planId: number;
   };
   type ReservineCloseMessage = { type: typeof IntegrationConstants.reservineClose };
-  type ReservineMessage = ReservineMembershipPurchasedMessage | ReservineCloseMessage;
+  type ReservineBarMessage = { type: typeof IntegrationConstants.reservineBar; drawn: boolean };
+  type ReservineMessage = ReservineMembershipPurchasedMessage | ReservineCloseMessage | ReservineBarMessage;
 
   const isPlainObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -376,6 +432,10 @@
 
     if (type === IntegrationConstants.reservineClose) return { type };
 
+    if (type === IntegrationConstants.reservineBar) {
+      return typeof value.drawn === 'boolean' ? { type, drawn: value.drawn } : null;
+    }
+
     if (type === IntegrationConstants.reservineMembershipPurchased) {
       const orderId = finiteNumber(value.orderId);
       const planId = finiteNumber(value.planId);
@@ -395,12 +455,15 @@
     }
   };
 
-  /** The focus trap: focus that leaves the overlay (Tab past the iframe, Shift+Tab) comes back to close. */
+  /**
+   * The focus trap: focus that leaves the overlay (Tab past the iframe, Shift+Tab) comes back to
+   * the close control, or to the app that draws it.
+   */
   const handleFocusIn = (event: FocusEvent) => {
     if (phase !== 'open' || useModal || !root?.isConnected) return;
     const target = event.target;
     if (target instanceof Node && root.contains(target)) return;
-    closeButton?.focus({ preventScroll: true });
+    (bar === 'app' ? frame : closeButton)?.focus({ preventScroll: true });
   };
 
   /** Moves the overlay to `<body>`: out of the element's shadow root and any host stacking context. */
@@ -439,6 +502,7 @@
     destroyed = true;
     leaveActive();
     clearTimeout(exitTimer);
+    clearTimeout(barTimer);
     releaseScroll?.();
     releaseScroll = null;
     removeModalIframe();
@@ -502,6 +566,7 @@
     class="r-ov"
     data-reservine-overlay=""
     data-state={phase}
+    data-bar={bar}
   >
     <div
       class="r-ov-panel"
@@ -521,13 +586,11 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M6 6l12 12M18 6L6 18" />
           </svg>
-          <span class="r-ov-close-text">{copy.close}</span>
         </button>
         <div class="r-ov-title" id={titleId}>{heading}</div>
-        <span class="r-ov-spacer" aria-hidden="true"></span>
       </div>
       <div class="r-ov-body">
-        <iframe bind:this={frame} title="Reservine" allow="payment" src={iframeSrc}></iframe>
+        <iframe bind:this={frame} title="Reservine" allow="payment" src={iframeSrc} on:load={handleFrameLoad}></iframe>
       </div>
     </div>
   </div>

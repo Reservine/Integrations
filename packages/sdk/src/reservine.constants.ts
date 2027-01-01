@@ -11,6 +11,13 @@ export const IntegrationConstants = {
   reservineClose: 'reservine-close',
   /** Query flag the SDK adds to the iframe url: this host closes on `reservine-close`. */
   reservineCanClose: 'reservine-can-close',
+  /**
+   * Query flag of the full-screen overlay (`=app`): the embedded app draws the window's only bar,
+   * its close control included. Also the message it posts when it starts and stops doing so:
+   * `{ type, drawn }`.
+   */
+  reservineBar: 'reservine-bar',
+  reservineBarApp: 'app',
   reservinePrimary: 'reservine-primary',
   reservineHost: 'reservine-host',
   reservineTheme: 'reservine-theme',
