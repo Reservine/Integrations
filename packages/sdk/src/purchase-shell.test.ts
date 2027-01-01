@@ -279,7 +279,7 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
 
     it('stands over a page that never finishes loading for 12 seconds at most', async () => {
       const element = await mountButton();
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
       element.open();
       await vi.advanceTimersByTimeAsync(8000);
       // A page that loads late does not start the wait over

@@ -197,7 +197,7 @@
     iframeSrc = nextIframeSrc();
     openRun += 1;
     bar = 'loading';
-    barDeadline = Date.now() + BAR_WAIT_MS;
+    barDeadline = performance.now() + BAR_WAIT_MS;
     waitForBar(BAR_WAIT_MS);
     opener = connected(handedOpener) ?? focusedElement() ?? triggerButton ?? null;
     // The modal locks the body scroll itself, as it always has.
@@ -369,7 +369,7 @@
 
   /** A page that draws no bar never says so (a bank's, an older app): the header takes its room. */
   function handleFrameLoad(): void {
-    if (bar === 'loading') waitForBar(Math.min(BAR_GRACE_MS, barDeadline - Date.now()));
+    if (bar === 'loading') waitForBar(Math.min(BAR_GRACE_MS, barDeadline - performance.now()));
   }
 
   /** The header waits this long for the app's word, then takes its own room. */
