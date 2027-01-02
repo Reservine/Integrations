@@ -281,8 +281,17 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
       const element = await mountButton();
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
       element.open();
+      await vi.advanceTimersByTimeAsync(11900);
+      expect(bar()).toBe('loading');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(bar()).toBe('header');
+    });
+
+    it('waits no longer for a page that loads late', async () => {
+      const element = await mountButton();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      element.open();
       await vi.advanceTimersByTimeAsync(8000);
-      // A page that loads late does not start the wait over
       bookingFrame()?.dispatchEvent(new Event('load'));
       await vi.advanceTimersByTimeAsync(3900);
       expect(bar()).toBe('loading');
