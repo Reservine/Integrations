@@ -3,8 +3,10 @@
  * shadow root).
  *
  * The full-screen overlay (touch devices and narrow windows): the whole screen at every
- * width, a slim header (close + title) over the iframe; slides up and fades in, drops and
- * fades out quicker; `prefers-reduced-motion`: a fade only. Host stylesheets style bare
+ * width, for the embedded app, which draws the window's one bar. A slim header (title + close)
+ * stands over that bar's place until the app has drawn it (`data-bar`), then fades out; on a page
+ * that draws none it keeps its own room. The overlay slides up and fades in, drops and fades out
+ * quicker; `prefers-reduced-motion`: a fade only. Host stylesheets style bare
  * `button`, `div` and `iframe` freely, so every property its layout depends on is `!important`.
  *
  * The classic modal (a desktop with a mouse): the `r-modal-*` rules, unchanged since SDK 1.5.
@@ -36,7 +38,7 @@ export const reservineButtonStyles = `
     flex-direction: column !important;
     box-sizing: border-box !important;
     margin: 0 !important;
-    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px) !important;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px) !important;
     background: #121417 !important;
     overflow: hidden !important;
     overscroll-behavior: contain !important;
@@ -44,45 +46,57 @@ export const reservineButtonStyles = `
   }
 
   .r-ov-header {
-    flex: none !important;
+    position: absolute !important;
+    z-index: 1 !important;
+    top: env(safe-area-inset-top, 0px) !important;
+    left: env(safe-area-inset-left, 0px) !important;
+    right: env(safe-area-inset-right, 0px) !important;
     display: grid !important;
     grid-template-columns: 1fr minmax(0, max-content) 1fr !important;
     align-items: center !important;
     gap: 0.5em !important;
     box-sizing: border-box !important;
-    min-height: 3.25em !important;
+    height: 3.25em !important;
     margin: 0 !important;
-    padding: env(safe-area-inset-top, 0px) 0.5em 0 !important;
+    padding: 0 0.375em 0 1em !important;
     background: #121417 !important;
-    border-bottom: 1px solid #1e293b !important;
+    opacity: 1;
+    transition: opacity 250ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s !important;
+  }
+
+  .r-ov[data-bar="app"] .r-ov-header {
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+    transition: opacity 250ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 250ms !important;
   }
 
   .r-ov-close {
     all: unset;
-    justify-self: start !important;
+    grid-area: 1 / 3 !important;
+    justify-self: end !important;
     display: inline-flex !important;
     align-items: center !important;
-    gap: 0.375em !important;
+    justify-content: center !important;
     box-sizing: border-box !important;
-    min-height: 2.75em !important;
-    min-width: 2.75em !important;
-    margin: 0.25em 0 !important;
-    padding: 0 0.875em 0 0.625em !important;
+    height: 2.75em !important;
+    width: 2.75em !important;
+    margin: 0 !important;
+    padding: 0 !important;
     border-radius: 999px !important;
-    background: rgba(255, 255, 255, 0.08) !important;
+    background: transparent !important;
     color: #f8fafc !important;
-    font: 500 0.9375em/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
     cursor: pointer !important;
     -webkit-tap-highlight-color: transparent;
     transition: background-color 150ms ease-out !important;
   }
 
   .r-ov-close:hover {
-    background: rgba(255, 255, 255, 0.14) !important;
+    background: rgba(255, 255, 255, 0.08) !important;
   }
 
   .r-ov-close:active {
-    background: rgba(255, 255, 255, 0.2) !important;
+    background: rgba(255, 255, 255, 0.14) !important;
   }
 
   .r-ov-close:focus-visible {
@@ -98,6 +112,7 @@ export const reservineButtonStyles = `
   }
 
   .r-ov-title {
+    grid-area: 1 / 2 !important;
     min-width: 0 !important;
     margin: 0 !important;
     overflow: hidden !important;
@@ -114,6 +129,10 @@ export const reservineButtonStyles = `
     min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
+  }
+
+  .r-ov[data-bar="header"] .r-ov-body {
+    margin-top: 3.25em !important;
   }
 
   .r-ov-body iframe {

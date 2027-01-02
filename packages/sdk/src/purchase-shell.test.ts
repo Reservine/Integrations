@@ -123,7 +123,6 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
     expect(document.getElementById(dialog?.getAttribute('aria-labelledby') ?? '')?.textContent).toBe('Rezervace');
     expect(closeControl()?.getAttribute('aria-label')).toBe('Zavřít a vrátit se na stránku');
-    expect(closeControl()?.textContent?.trim()).toBe('Zavřít');
     expect(document.querySelector('iframe[title="Reservine"]')?.getAttribute('src')).toMatch(
       /^https:\/\/mytimegym\.reservine\.me\//
     );
@@ -231,6 +230,110 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
 
     outside.focus();
     expect(document.activeElement).toBe(closeControl());
+  });
+
+  describe('the one bar', () => {
+    const bar = () => overlays()[0]?.getAttribute('data-bar');
+    const openOverlay = async () => {
+      const element = await mountButton();
+      element.open();
+      await flush();
+      return element;
+    };
+    afterEach(() => vi.useRealTimers());
+
+    it('asks the app to draw it, and stands in its place until the app has', async () => {
+      await openOverlay();
+      expect(new URL(bookingFrame()?.src ?? '').searchParams.get('reservine-bar')).toBe('app');
+      expect(bar()).toBe('loading');
+      expect(document.activeElement).toBe(closeControl());
+
+      post({ type: 'reservine-bar', drawn: true });
+      await flush();
+      expect(bar()).toBe('app');
+      // The header left with its close control: the app has the one that works now
+      expect(document.activeElement).toBe(bookingFrame());
+    });
+
+    it('takes it back when the app stops drawing it: there is always a way out', async () => {
+      await openOverlay();
+      post({ type: 'reservine-bar', drawn: true });
+      post({ type: 'reservine-bar', drawn: false });
+      await flush();
+      expect(bar()).toBe('header');
+
+      post({ type: 'reservine-bar', drawn: true });
+      await flush();
+      expect(bar()).toBe('app');
+    });
+
+    it('makes its own room above a loaded page that never says it draws one', async () => {
+      await openOverlay();
+      vi.useFakeTimers();
+      bookingFrame()?.dispatchEvent(new Event('load'));
+      await vi.advanceTimersByTimeAsync(5900);
+      expect(bar()).toBe('loading');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(bar()).toBe('header');
+    });
+
+    it('stands over a page that never finishes loading for 12 seconds at most', async () => {
+      const element = await mountButton();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      element.open();
+      await vi.advanceTimersByTimeAsync(11900);
+      expect(bar()).toBe('loading');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(bar()).toBe('header');
+    });
+
+    it('waits no longer for a page that loads late', async () => {
+      const element = await mountButton();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      element.open();
+      await vi.advanceTimersByTimeAsync(8000);
+      bookingFrame()?.dispatchEvent(new Event('load'));
+      await vi.advanceTimersByTimeAsync(3900);
+      expect(bar()).toBe('loading');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(bar()).toBe('header');
+
+      // The app's word still counts, however late
+      post({ type: 'reservine-bar', drawn: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bar()).toBe('app');
+    });
+
+    it('hears only a well-formed word from its own frame', async () => {
+      await openOverlay();
+      post({ type: 'reservine-bar', drawn: true }, window);
+      post({ type: 'reservine-bar', drawn: 'yes' });
+      post({ type: 'reservine-bar' });
+      await flush();
+      expect(bar()).toBe('loading');
+    });
+
+    it('starts over with every open', async () => {
+      const element = await openOverlay();
+      post({ type: 'reservine-bar', drawn: true });
+      await flush();
+      element.close();
+      await flush();
+      element.open();
+      await flush();
+      expect(bar()).toBe('loading');
+    });
+
+    it('brings focus that leaves the window back to the app once the app has the close control', async () => {
+      const outside = document.createElement('button');
+      document.body.appendChild(outside);
+      await openOverlay();
+      post({ type: 'reservine-bar', drawn: true });
+      await flush();
+
+      outside.focus();
+      expect(document.activeElement).toBe(bookingFrame());
+    });
   });
 
   it('closes only when its own frame posts reservine-close', async () => {
@@ -405,8 +508,9 @@ describe('the full-screen overlay (touch at any width, or a narrow window)', () 
       expect(overlays()).toHaveLength(1);
       expect(overlays()[0].dataset.state).toBe('open');
       expect(overlays()[0].hasAttribute('inert')).toBe(false);
-      // The same overlay and iframe, now on the booking just asked for.
-      expect(bookingFrame()).toBe(frame);
+      // The same overlay with an iframe of its own, on the booking just asked for: a word the last
+      // page still had under way is not taken for this one's.
+      expect(bookingFrame()).not.toBe(frame);
       expect(new URL(bookingFrame()?.getAttribute('src') ?? '').searchParams.get('service')).toBe('2');
       finishExit();
       await flush();
@@ -508,6 +612,13 @@ describe('the classic modal (a desktop with a mouse)', () => {
   beforeEach(() => setDevice({ width: 1280, coarse: false }));
 
   afterEach(resetPage);
+
+  it('keeps the app’s address as it was: the modal has no bar to hand over', async () => {
+    const element = await mountButton();
+    element.open();
+    await flush();
+    expect(new URL(bookingFrame()?.src ?? '').searchParams.has('reservine-bar')).toBe(false);
+  });
 
   it('opens the SDK 1.5 modal: its dialog, close control and iframe, no overlay and no page-wide lock', async () => {
     const element = await mountButton({ text: 'Rezervovat' });

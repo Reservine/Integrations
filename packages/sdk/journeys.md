@@ -50,6 +50,7 @@ entry: `/` with mobile viewport and coarse pointer
 1. activate the wrapped custom trigger → the overlay fills the viewport and output reads `open`
 2. inspect it → close control and expected booking iframe are present
 3. activate close → it disappears and output reads `closed`
+3a. the app posts `{ type: 'reservine-bar', drawn: true }` → the header fades out and the frame keeps the whole window; `drawn: false` → the header is back with its own room
 4. open, close with the control, then with Escape → the URL, the history index, length and the host's state are as before: the overlay adds no entry
 5. open, then the browser's own Back → the browser leaves the page, as with the 1.5 drawer (back is not a close route)
 6. the host's inline `overflow-y: scroll !important` and gutter → handed back with their priority after the close
